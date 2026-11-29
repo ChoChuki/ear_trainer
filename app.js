@@ -1,4 +1,4 @@
-const APP_VERSION = "3.1.6";
+const APP_VERSION = "3.1.9";
 const pageOptions = new URLSearchParams(location.search);
 const instrumentMode = pageOptions.get("instrument") === "piano" ? "piano" : "violin";
 if (instrumentMode === "piano") {
@@ -398,12 +398,19 @@ function idleBoardPlay(){return !testActive&&mode==='free';}
 function boardPitchEnabled(midi){if(!testActive||!session||boardReview())return true;return session.mode==='single'?session.pitches.includes(midi):midi>=session.lo&&midi<=session.hi;}
 function updateBoardRange(){for(const b of elements.keyboard.querySelectorAll('[data-midi]')){const enabled=boardPitchEnabled(Number(b.dataset.midi));b.classList.toggle('out-of-range',!enabled);b.disabled=!ready||(testActive?(session.display!=='instrument'||!enabled||(phase!=='answer'&&!boardReview())):!idleBoardPlay());}}
 function toggleChoice(key,value,allowed){if(testActive)return;const current=cfg[key];if(current.includes(value)&&current.length===1)return;releaseAllKeys();cancelAudio();clearPreviewMark();cfg[key]=(current.includes(value)?current.filter(n=>n!==value):[...current,value]).filter(n=>allowed.includes(n)).sort((a,b)=>a-b);saveConfig();renderSettings();}
+function availableAPOctaves(){return U.apOctaves(instrumentMode,cfg.known);}
+function normalizeAPOctaves(){
+ const allowed=availableAPOctaves(), chosen=cfg.octaves.filter(o=>allowed.includes(o));
+ const next=chosen.length?chosen:allowed;
+ if(next.length!==cfg.octaves.length||next.some((o,i)=>o!==cfg.octaves[i])){cfg.octaves=next;saveConfig();}
+}
 function renderSettings(){
+ normalizeAPOctaves();const allowedOctaves=availableAPOctaves();
  $('modeSelect').value=mode;$('displayRow').hidden=mode==='free';$('displaySelect').value=display();$('apSettings').hidden=mode!=='single';$('rpSettings').hidden=mode!=='interval';$('commonSettings').hidden=mode==='free';$('maskRow').hidden=mode!=='single';
  $('soundSelect').value=cfg.timbre;$('soundHint').hidden=cfg.timbre!=='mixed';$('soundHint').textContent=tr(mode==='free'?'mixedFreeHint':'mixedHint');
  $('learningNotes').replaceChildren(...U.names.map((n,pc)=>{const b=button(n,()=>toggleChoice('known',pc,U.range(0,11)));b.dataset.pc=pc;b.setAttribute('aria-pressed',String(cfg.known.includes(pc)));return b;}));
  $('otherHint').hidden=!hasOutside(currentPool(),cfg.known);
- $('octaves').replaceChildren(...U.range(0,8).map(o=>{const b=button(String(o),()=>toggleChoice('octaves',o,allOctaves));b.dataset.octave=o;b.disabled=!allOctaves.includes(o);b.setAttribute('aria-pressed',String(cfg.octaves.includes(o)));return b;}));
+ $('octaves').replaceChildren(...U.range(0,8).map(o=>{const b=button(String(o),()=>toggleChoice('octaves',o,allowedOctaves));b.dataset.octave=o;b.disabled=!allowedOctaves.includes(o);b.setAttribute('aria-pressed',String(cfg.octaves.includes(o)));return b;}));
  $('blindCheck').checked=cfg.blind;$('autoNextCheck').checked=cfg.auto;$('maskCheck').checked=cfg.mask;$('directionSelect').value=cfg.direction;
  $('minIntervalSelect').value=String(cfg.min);$('maxIntervalSelect').value=cfg.max===null?'unlimited':String(cfg.max);$('maxIntervalSelect').options[0].textContent=tr('unlimited');
  $('startNote').value=String(rpLo);$('endNote').value=String(rpHi);$('rangeLabel').textContent=label(rpLo)+'–'+label(rpHi);
@@ -411,10 +418,9 @@ function renderSettings(){
  validate();render();
 }
 function validate(){const error=mode==='single'&&!U.apPoolValid(currentPool(),cfg.known)?'rangeError':mode==='interval'&&!U.rpPoolValid(U.rpGroups(rpLo,rpHi,cfg.min,cfg.max,cfg.direction))?'pairError':null;
- $('configError').hidden=!error;$('configError').textContent=error?tr(error):'';$('playButton').disabled=!ready||!!error||importBusy||window.EarGallery?.busy;return !error;}
-function translate(){document.documentElement.lang=currentLanguage;for(const e of document.querySelectorAll('[data-i]'))e.textContent=tr(e.dataset.i);$('instrumentLabel').textContent=tr('instrument');$('languageLabel').textContent=t('language');$('audioReload').textContent=t('audioReload');$('updateButton').textContent=t('updateReady');for(const o of $('instrumentSelect').options)o.textContent=t(o.value);TrainingTracker.setLanguage(currentLanguage);window.EarGallery?.render();status(ready?'ready':'loading');renderSettings();if(summarySession)showSummary(summarySession);if($('statistics').open)refreshHistory();}
+ $('configError').hidden=!error;$('configError').textContent=error?tr(error):'';$('playButton').disabled=!ready||!!error||importBusy;return !error;}
+function translate(){document.documentElement.lang=currentLanguage;for(const e of document.querySelectorAll('[data-i]'))e.textContent=tr(e.dataset.i);$('instrumentLabel').textContent=tr('instrument');$('languageLabel').textContent=t('language');$('audioReload').textContent=t('audioReload');$('updateButton').textContent=t('updateReady');for(const o of $('instrumentSelect').options)o.textContent=t(o.value);TrainingTracker.setLanguage(currentLanguage);status(ready?'ready':'loading');renderSettings();if(summarySession)showSummary(summarySession);if($('statistics').open)refreshHistory();}
 function render(){
- window.EarGallery?.setPractice(testActive,mode==='free');
  shell.classList.toggle('training-round',testActive);shell.classList.toggle('board-test',testActive&&display()==='instrument');
  $('settingsCard').hidden=testActive;$('playButton').hidden=!testActive&&mode==='free';$('playButton').textContent=tr(testActive?'stop':'start');$('playButton').classList.toggle('danger',testActive);$('playButton').classList.toggle('primary',!testActive);if(testActive)$('playButton').disabled=false;
  $('nextButton').hidden=!testActive||!['done','error'].includes(phase);$('nextButton').textContent=tr('next');
@@ -450,9 +456,9 @@ function buildAnswers(){
 }
 function clearFeedback(){resetKeyboardColors();reviewSelection={};clearPreviewMark();for(const b of $('buttonBoard').querySelectorAll('button'))b.classList.remove('picked','correct','wrong');}
 function markReference(){if(session?.mode==='interval'&&session.display==='instrument'&&trial)markPitch(trial.reference,'reference');}
-function cancelAudio(){reviewSelection={};generation++;clearTimeout(nextTimer);nextTimer=null;answerClock.stop();deadline=null;onset=null;TrainingCore.cancelAudio();player?.cancelQueue(audioContext);pendingVoices.clear();pendingSound=null;clearSelectionPreview();}
+function cancelAudio(){TrainingTracker.pause();reviewSelection={};generation++;clearTimeout(nextTimer);nextTimer=null;answerClock.stop();deadline=null;onset=null;TrainingCore.cancelAudio();player?.cancelQueue(audioContext);pendingVoices.clear();pendingSound=null;clearSelectionPreview();}
 function renderHeldNotes(){const notes=[...new Set(activePointers.values())];resetKeyboardColors();for(const p of notes)markPitch(p,'active');if(!testActive&&mode==='free')msg(notes.length?notes.map(label).join('  '):tr('freeHint'));}
-function freePlay(midi,pointerId){if(!ready||!idleBoardPlay())return;if(selectionPreview)cancelAudio();TrainingTracker.activity('free-play');S.markLabel(instrumentMode);TrainingCore.rememberLabel(midi);activePointers.set(pointerId,midi);
+function freePlay(midi,pointerId){if(!ready||!idleBoardPlay())return;if(selectionPreview)cancelAudio();S.markLabel(instrumentMode);TrainingCore.rememberLabel(midi);activePointers.set(pointerId,midi);
  if(!activeVoices.has(midi)&&!pendingVoices.has(midi)){
   const pending={token:generation,timbre:auditionSound()};pendingVoices.set(midi,pending);
   ensureAudio(pending.timbre).then(()=>{
@@ -498,7 +504,7 @@ async function previewSelection(midi){
   selectionPreview.playing=true;renderSelectionPreview();
   $('learningNotes').querySelector(`[data-pc="${midi%12}"]`)?.classList.add('audition');$('octaves').querySelector(`[data-octave="${U.octave(midi)}"]`)?.classList.add('audition');
   $('selectionPreviewLabel').textContent=label(midi)+' · '+tr(timbre);
-  S.markLabel(instrumentMode);TrainingCore.rememberLabel(midi);TrainingTracker.activity('free-play');
+  S.markLabel(instrumentMode);TrainingCore.rememberLabel(midi);
   await TrainingCore.waitForAudio(audioContext,(voice.when??at)+PLAY_DURATION,allowed);
  }catch(_){if(generation===token)status('audioError');}
  finally{if(selectionPreview?.token===token)clearSelectionPreview();}
@@ -519,7 +525,7 @@ async function previewNotes(notes,mark,allowed){if(!ready||!allowed()||!notes.le
  try{await ensureAudio(timbre);if(generation!==token||document.hidden||!allowed())return;
   const at=audioContext.currentTime+.02;
   notes.forEach((m,i)=>queueInstrumentNote(timbre,m,at+i*.8,notes.length>1&&i===0?.6:PLAY_DURATION));
-  mark();S.markLabel(instrumentMode);TrainingCore.rememberLabel(notes.at(-1));TrainingTracker.activity('free-play');
+  mark();S.markLabel(instrumentMode);TrainingCore.rememberLabel(notes.at(-1));
   setTimeout(()=>{if(generation===token)clearPreviewMark();},((notes.length-1)*.8+PLAY_DURATION)*1000+60);
  }catch(_){if(generation===token)status('audioError');}
 }
@@ -574,7 +580,7 @@ async function recoverJournals(){
 function saveSession(done=false,interrupted=false){if(!session||!session.total)return;const a=session;saveRow(a.mode==='single'?'ap':'iv','sessions',{id:a.id,protocol:a.mode==='single'?9:1,sourceVersion:APFocusModel.sourceVersion,source:instrumentMode,unified:1,kind:a.blind?'cold':'learn',started:a.started,day:S.day(new Date(a.started)),finished:Date.now(),completed:done,interrupted,attempted:a.total,total:a.total,correct:a.correct,planned:null,known:[...a.known],octaves:a.octaves??[],limitMs:a.limit,timbre:a.timbre,responseMode:'set',answerInterface:a.display,direction:a.direction,range:a.mode==='interval'?[a.lo,a.hi]:[a.pitches[0],a.pitches.at(-1)]});}
 function canContinue(token){return testActive&&generation===token&&!document.hidden&&audioContext.state==='running';}
 const delay=ms=>new Promise(r=>setTimeout(r,Math.max(0,ms)));
-async function start(){if(!ready||testActive||window.EarGallery?.busy||mode==='free'||!validate())return;
+async function start(){if(!ready||testActive||mode==='free'||!validate())return;
  releaseAllKeys();cancelAudio();$('sessionSummary').hidden=true;summarySession=null;
  const pitches=currentPool();session={id:instrumentMode+(mode==='single'?'-focus-':'-iv-')+id(),mode,display:display(),timbre:cfg.timbre,blind:mode==='single'&&cfg.blind,started:Date.now(),known:mode==='single'?[...cfg.known]:U.range(cfg.min,Math.min(cfg.max??rpHi-rpLo,rpHi-rpLo)),octaves:[...cfg.octaves],pitches,lo:rpLo,hi:rpHi,min:cfg.min,max:cfg.max,direction:cfg.direction,limit:limit(),mask:cfg.mask,auto:cfg.auto,rows:[],recent:[],total:0,correct:0,ordinal:0};
  trial=null;testActive=true;phase=session.mode==='single'?'countdown':'starting';msg(session.mode==='single'?tr('prepare')+' · 3':tr('listen'));clearFeedback();buildAnswers();render();updateBoardRange();
@@ -601,7 +607,6 @@ async function playTrial(replaying){if(!session||!trial||!testActive)return;canc
   if(a.mode==='interval'){queueInstrumentNote(row.timbre,row.reference,at,.6);at+=.8;}
   const voice=queueInstrumentNote(row.timbre,row.target,at);const clock=APFocusModel.outputClock(audioContext,voice.when??at);
   if(!replaying){row.playedAt=Math.round(Date.now()+clock.when-performance.now());row.timing=clock.method;row.gapSincePracticeMs=last===null?null:Math.max(0,row.playedAt-last);row.eligibleCold=a.blind&&a.ordinal===1&&!mask&&S.rested(last,row.playedAt);row.firstRecorded=a.blind&&a.ordinal===1&&!mask&&last===null;row.firstOfDay=a.blind&&a.ordinal===1&&(last===null||S.day(new Date(last))!==row.day);}
-  TrainingTracker.activity(a.mode==='single'?'ap-learning':'question');
   // First audible sound (including interference) ends the rest period even if stopped before the target.
   const firstClock=APFocusModel.outputClock(audioContext,firstNoteAt);
   if(!await TrainingCore.waitForAudio(audioContext,audioContext.currentTime+(firstClock.when-performance.now())/1000,()=>canContinue(token))){audioFailure(token);return;}
@@ -614,7 +619,7 @@ async function playTrial(replaying){if(!session||!trial||!testActive)return;canc
   if(!canContinue(token)||trial!==row)return;
   if(!replaying){TrainingCore.rememberQuestion(instrumentMode,row.reference,row.target);a.recent.push(row.target);if(a.recent.length>4)a.recent.shift();}
   saveRow(a.mode==='single'?'ap':'iv','trials',row);
-  onset=clock.when;deadline=a.limit===null?null:onset+a.limit;phase='answer';markReference();msg(tr(a.mode==='single'?(hasOutside(a.pitches,a.known)?(a.display==='buttons'?'apAnswer':'apBoardAnswer'):'answer'):(a.display==='buttons'?'rpAnswer':'rpBoard')));render();if(a.limit!==null)answerClock.start(onset,a.limit,()=>submit('timeout'));
+  onset=clock.when;deadline=a.limit===null?null:onset+a.limit;phase='answer';TrainingTracker.beginAnswer(deadline===null?null:Math.max(0,deadline-performance.now()));markReference();msg(tr(a.mode==='single'?(hasOutside(a.pitches,a.known)?(a.display==='buttons'?'apAnswer':'apBoardAnswer'):'answer'):(a.display==='buttons'?'rpAnswer':'rpBoard')));render();if(a.limit!==null)answerClock.start(onset,a.limit,()=>submit('timeout'));
  }catch(_){audioFailure(token);}
 }
 function feedbackText(row,a){const actual=a.mode==='single'?label(row.target):String(row.size)+' · '+label(row.reference)+' → '+label(row.target);const key=row.result==='timeout'?'timeout':row.correct?(row.octaveCorrect===false?'octaveWrong':'correct'):'wrong';return tr(key)+' · '+actual;}
@@ -629,7 +634,7 @@ function submit(guess,octave=null,selectedMidi=null,now=performance.now()){if(!t
  row.result=late?'timeout':relative?'relative':'answered';row.guess=late||relative?null:guess;row.guessOctave=late?null:octave;row.guessMidi=selectedMidi;row.partialName=late?pickName:null;row.nameRtMs=a.mode==='single'&&!late&&!relative?Math.max(0,Math.round((guess===pickName&&Number.isFinite(pickNameAt)?pickNameAt:now)-onset)):null;
  if(!late&&!relative){if(a.mode==='single')Object.assign(row,U.gradeAP(row.target,guess,octave,a.known));else row.correct=selectedMidi!==null?selectedMidi===row.target:guess===row.size;}
  if(!late){const rt=Math.max(0,Math.round(now-onset));if(row.replayed)row.assistedRtMs=rt;else row.rtMs=rt;}
- row.submittedAt=Date.now();cancelAudio();phase='done';a.total++;if(row.correct)a.correct++;a.rows.push({...row});saveRow(a.mode==='single'?'ap':'iv','trials',row);saveSession();if(!late)TrainingTracker.activity('answer');
+ row.submittedAt=Date.now();cancelAudio();phase='done';a.total++;if(row.correct)a.correct++;a.rows.push({...row});saveRow(a.mode==='single'?'ap':'iv','trials',row);saveSession();
  // A miss (including a wrong octave or timeout) requires explicit Next.
  // Blind tests pause after every answer, so the pause cannot reveal correctness.
  a.reviewPaused=a.blind||!row.correct||row.octaveCorrect===false;
@@ -646,7 +651,6 @@ function submit(guess,octave=null,selectedMidi=null,now=performance.now()){if(!t
     const end=APFocusModel.outputClock(audioContext,(voice.when??at+.8)+PLAY_DURATION);
     nextDelay=Math.max(2000,end.when-performance.now()+250);
    }else if(a.mode==='interval'){queueInstrumentNote(row.timbre,row.reference,at,.55);queueInstrumentNote(row.timbre,row.target,at+.7,.6);}else queueInstrumentNote(row.timbre,row.target,at,.7);
-   if(late)TrainingTracker.activity('question');
   }catch(_){}}
  }
  render();if(a.auto&&!a.reviewPaused){const token=generation;nextTimer=setTimeout(()=>{if(canContinue(token)&&phase==='done'&&!a.reviewPaused)newQuestion();},nextDelay);}
@@ -654,7 +658,7 @@ function submit(guess,octave=null,selectedMidi=null,now=performance.now()){if(!t
 function replay(){if(!testActive||session?.blind||!trial)return;
  if(phase==='answer'){if(deadline!==null&&performance.now()>deadline){submit('timeout');return;}trial.replayed++;playTrial(true);}
  else if(phase==='error'){playTrial(false);}
- else if(phase==='done'){cancelAudio();clearPreviewMark();const token=generation;try{const at=audioContext.currentTime+.04;if(session.mode==='interval'){queueInstrumentNote(trial.timbre,trial.reference,at,.6);queueInstrumentNote(trial.timbre,trial.target,at+.8);}else queueInstrumentNote(trial.timbre,trial.target,at);S.markLabel(instrumentMode);TrainingCore.rememberLabel(trial.target);TrainingTracker.activity('answer');if(session.auto&&!session.reviewPaused)nextTimer=setTimeout(()=>{if(canContinue(token)&&phase==='done'&&!session.reviewPaused)newQuestion();},session.mode==='interval'?1800:1100);}catch(_){msg(tr('audioError'),'bad');}}
+ else if(phase==='done'){cancelAudio();clearPreviewMark();const token=generation;try{const at=audioContext.currentTime+.04;if(session.mode==='interval'){queueInstrumentNote(trial.timbre,trial.reference,at,.6);queueInstrumentNote(trial.timbre,trial.target,at+.8);}else queueInstrumentNote(trial.timbre,trial.target,at);S.markLabel(instrumentMode);TrainingCore.rememberLabel(trial.target);if(session.auto&&!session.reviewPaused)nextTimer=setTimeout(()=>{if(canContinue(token)&&phase==='done'&&!session.reviewPaused)newQuestion();},session.mode==='interval'?1800:1100);}catch(_){msg(tr('audioError'),'bad');}}
 }
 function stop(interrupted=false){if(!testActive)return;cancelAudio();releaseAllKeys();if(trial&&phase==='answer'){trial.result='interrupted';trial.submittedAt=Date.now();saveRow(session.mode==='single'?'ap':'iv','trials',trial);}saveSession(!interrupted,interrupted);TrainingTracker.pause();const done=session;testActive=false;phase='idle';session=null;trial=null;summarySession=done;clearFeedback();for(const key of ['apNameKeys','apOctaveKeys','intervalAnswers'])$(key).replaceChildren();render();if(done.total)showSummary(done);status(interrupted?'interrupted':'ready');if($('statistics').open)refreshHistory();}
 function percent(n,d){return d?`${n}/${d} (${Math.round(100*n/d)}%)`:'—';}
@@ -673,9 +677,11 @@ async function importHistory(file){if(!file||testActive||importBusy)return;impor
  for(const [key,g] of Object.entries(groups)){if(!/^(piano|violin):(ap|iv|rp)$/.test(key)||!g||!['trials','sessions'].every(store=>Array.isArray(g[store])&&g[store].every(r=>r&&typeof r==='object'&&typeof r.id==='string'&&r.id.length<250)))throw Error();}
  for(const [key,g] of Object.entries(groups)){const [site,ns]=key.split(':');for(const store of ['trials','sessions']){const existing=new Map((await S.allRows(site,store,ns)).map(r=>[r.id,r]));const rows=g[store].filter(r=>{const old=existing.get(r.id);return !(store==='trials'&&S.isFinalTrial(old))&&S.preferRow(old,r,store)===r;});if(rows.length&&await S.putRows(site,store,rows,ns)===false)throw Error();}}
  $('historyNotice').textContent=tr('backupOk');refreshHistory();}catch(_){$('historyNotice').textContent=tr('backupBad');}finally{importBusy=false;validate();$('importFile').value='';}}
-function changeMode(next){if(testActive||window.EarGallery?.busy||!['single','interval','free'].includes(next)){$('modeSelect').value=mode;return;}TrainingTracker.pause();releaseAllKeys();cancelAudio();if(next==='interval'&&mode!=='interval'){rpLo=low;rpHi=high;}$('sessionSummary').hidden=true;summarySession=null;mode=next;renderSettings();}
+function changeMode(next){if(testActive||!['single','interval','free'].includes(next)){$('modeSelect').value=mode;return;}TrainingTracker.pause();releaseAllKeys();cancelAudio();if(next==='interval'&&mode!=='interval'){rpLo=low;rpHi=high;}$('sessionSummary').hidden=true;summarySession=null;mode=next;renderSettings();}
 function setup(){
- window.addEventListener('gallery-busy',()=>{if(!testActive)validate();});
+ // Retire only the old image-reward database. Never clear training history,
+ // settings, or any other origin data. A blocked request must not delay practice.
+ try{window.indexedDB?.deleteDatabase('ear-trainer-gallery-v1');}catch(_){}
  currentLanguage=language();$('appVersion').textContent=APP_VERSION;$('instrumentSelect').value=instrumentMode;$('languageSelect').value=currentLanguage;
  for(let p=low;p<=high;p++){option($('startNote'),p,label(p));option($('endNote'),p,label(p));}option($('maxIntervalSelect'),'unlimited',tr('unlimited'));for(let d=1;d<=high-low;d++){option($('minIntervalSelect'),d,d);option($('maxIntervalSelect'),d,d);}
  $('modeSelect').onchange=e=>changeMode(e.target.value);$('displaySelect').onchange=e=>{releaseAllKeys();cancelAudio();clearPreviewMark();cfg[mode==='single'?'apDisplay':'rpDisplay']=e.target.value;saveConfig();renderSettings();};
@@ -689,7 +695,7 @@ function setup(){
  $('languageSelect').onchange=e=>{if(testActive)return;releaseAllKeys();cancelAudio();clearPreviewMark();currentLanguage=e.target.value;try{localStorage.setItem('earTrainerLanguage',currentLanguage);}catch(_){}translate();};
  $('instrumentSelect').onchange=async e=>{
   const nextInstrument=e.target.value;
-  if(testActive||importBusy||window.EarGallery?.busy||!['piano','violin'].includes(nextInstrument)){e.target.value=instrumentMode;return;}
+  if(testActive||importBusy||!['piano','violin'].includes(nextInstrument)){e.target.value=instrumentMode;return;}
   if(nextInstrument===instrumentMode)return;
   releaseAllKeys();cancelAudio();TrainingTracker.pause();shell.inert=true;await writeQueue;await S.flushWrites();
   // A deliberate instrument switch resets Sound, while reloads and mode changes retain manual choices.
@@ -703,6 +709,6 @@ function setup(){
  drawKeyboard();translate();if(instrumentMode==='violin'&&window.ResizeObserver)new ResizeObserver(()=>{if(elements.keyboardScroller.clientWidth&&elements.keyboardScroller.clientWidth!==violinDrawnWidth){releaseAllKeys();drawKeyboard();updateBoardRange();if(testActive&&phase==='done'&&!session.blind)paintFeedback(trial,session);else markReference();}}).observe(elements.keyboardScroller);
  recoverJournals().then(()=>{if($('statistics').open)refreshHistory();}).catch(TrainingCore.storageError);
  prepareSelectedAudio();
- if('serviceWorker' in navigator&&location.protocol!=='file:'&&!document.documentElement.dataset.single){let reloading=false;const offer=r=>{if(!r.waiting||!navigator.serviceWorker.controller)return;$('updateButton').hidden=false;$('updateButton').onclick=()=>{if(testActive||importBusy||window.EarGallery?.busy||!r.waiting)return;reloading=true;r.waiting.postMessage({type:'SKIP_WAITING'});};};navigator.serviceWorker.addEventListener('controllerchange',()=>{if(reloading)location.reload();});navigator.serviceWorker.register('./service-worker.js').then(r=>{offer(r);r.addEventListener('updatefound',()=>r.installing?.addEventListener('statechange',()=>offer(r)));}).catch(()=>{});}
+ if('serviceWorker' in navigator&&location.protocol!=='file:'&&!document.documentElement.dataset.single){let reloading=false;const offer=r=>{if(!r.waiting||!navigator.serviceWorker.controller)return;$('updateButton').hidden=false;$('updateButton').onclick=()=>{if(testActive||importBusy||!r.waiting)return;reloading=true;r.waiting.postMessage({type:'SKIP_WAITING'});};};navigator.serviceWorker.addEventListener('controllerchange',()=>{if(reloading)location.reload();});navigator.serviceWorker.register('./service-worker.js').then(r=>{offer(r);r.addEventListener('updatefound',()=>r.installing?.addEventListener('statechange',()=>offer(r)));}).catch(()=>{});}
 }
 setup();

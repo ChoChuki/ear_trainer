@@ -1,6 +1,6 @@
 /* A cache belongs to this app and scope; unrelated PWAs are never deleted. */
 const PREFIX = "violin-ear-trainer";
-const CACHE_NAME = PREFIX + ':' + encodeURIComponent(self.registration.scope) + ':3.1.6';
+const CACHE_NAME = PREFIX + ':' + encodeURIComponent(self.registration.scope) + ':3.1.9';
 const ASSETS = [
   "./",
   "./index.html",
@@ -19,8 +19,6 @@ const ASSETS = [
   "./unified-model.js",
   "./unified-copy.js",
   "./app.js",
-  "./gallery.js",
-  "./vendor/jszip.min.js",
   "./vendor/0000_JCLive_sf2_file.js",
   "./vendor/0400_JCLive_sf2_file.js"
 ];
@@ -45,8 +43,6 @@ self.addEventListener('fetch',event=>{
  if(event.request.method!=='GET'||!event.request.url.startsWith(self.registration.scope))return;
  const url=new URL(event.request.url);
  const scopePath=new URL(self.registration.scope).pathname;
- // Feeds and packs use their own version checks and local gallery storage.
- if(url.pathname.startsWith(scopePath+'gallery/'))return;
  const appPage=event.request.mode==='navigate' && (url.pathname===scopePath || url.pathname===scopePath+'index.html');
  if(url.search && !appPage)return;
  event.respondWith((async()=>{

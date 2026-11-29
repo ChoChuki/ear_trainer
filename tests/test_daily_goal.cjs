@@ -35,7 +35,7 @@ function open(data, time, visible = true) {
 }
 function train(app, from, duration) {
     for(let offset=0;offset<duration;offset+=10000){
-        app.set(from+offset);app.clock.activity('ap-answer');app.tick();
+        app.set(from+offset);app.clock.pause();app.clock.beginAnswer(null);app.tick();
     }
     app.set(from+duration);app.tick();
 }
@@ -76,13 +76,27 @@ assert.equal(background.clock.summary().ms,goal);assert(background.element('dail
 background.show();assert(!background.element('dailyGoalNotice').hidden);
 assert.equal(open(shared,start).buzz(),0,'another tab or instrument does not announce again');
 const midnight = open(new Map(),tomorrow-30000);
-midnight.clock.activity('question');midnight.set(tomorrow-20000);midnight.clock.activity('question');
-midnight.set(tomorrow-10000);midnight.clock.activity('question');
-midnight.set(tomorrow);midnight.clock.activity('question');
-midnight.set(tomorrow+10000);midnight.clock.activity('question');
-midnight.set(tomorrow+20000);midnight.clock.activity('question');
+midnight.clock.beginAnswer(null);midnight.set(tomorrow-20000);midnight.clock.beginAnswer(null);
+midnight.set(tomorrow-10000);midnight.clock.beginAnswer(null);
+midnight.set(tomorrow);midnight.clock.beginAnswer(null);
+midnight.set(tomorrow+10000);midnight.clock.beginAnswer(null);
+midnight.set(tomorrow+20000);midnight.clock.beginAnswer(null);
 midnight.set(tomorrow+30000);midnight.tick();
 assert.equal(midnight.clock.summary().ms,30000,'split a session at Tokyo midnight');
 midnight.set(tomorrow+7200000);midnight.tick();
 assert.equal(midnight.clock.summary().ms,35000,'stop counting a foreground page after its inactivity timeout');
-console.log('PASS daily goal at exactly 60:00, multiple sessions, notice during practice, dismissal, tab/reload, overlapping time, idle/background and Tokyo midnight');
+console.log('PASS answer-only daily goal at exactly 60:00, multiple sessions, notice during practice, dismissal, tab/reload, overlapping time, idle/background and Tokyo midnight');
+
+// Exact boundaries with a deterministic wall clock; old coarse events must
+// never reopen a finished window or count an audition between questions.
+const only=open(new Map(),start);
+for(const kind of ['question','answer','free-play','ap-learning','ap-check','ap-answer','staff-replay'])only.clock.activity(kind);
+only.set(start+20000);only.tick();assert.equal(only.clock.summary().ms,0);
+only.clock.beginAnswer(2500);only.set(start+21000);only.clock.pause();assert.equal(only.clock.summary().ms,1000);
+only.clock.activity('answer');only.set(start+51000);only.tick();assert.equal(only.clock.summary().ms,1000);
+only.clock.beginAnswer(1500);only.set(start+57000);only.clock.pause();assert.equal(only.clock.summary().ms,2500,'late timeout cannot accrue past deadline');
+only.clock.beginAnswer(null);only.set(start+58000);only.hide();assert.equal(only.clock.summary().ms,3500);
+only.set(start+88000);only.show();only.tick();assert.equal(only.clock.summary().ms,3500,'focus return does not restart the clock');
+only.clock.beginAnswer(null);only.set(start+118000);only.tick();assert.equal(only.clock.summary().ms,18500,'unattended window retains 15-second guard');
+only.clock.activity('free-play');only.set(start+148000);only.tick();assert.equal(only.clock.summary().ms,18500);
+console.log('PASS exact answer-only boundaries, deadline clamping, ignored audition/legacy signals, visibility and idle guard');

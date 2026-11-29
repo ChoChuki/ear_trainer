@@ -30,7 +30,7 @@ function fixture(instrument='violin'){
   pendingSound:null,selectionPreview:null,summarySession:null,reviewSelection:{},
   pendingVoices:new Map(),activePointers:new Map(),activeVoices:new Map(),
   audioContext:{state:'running',currentTime:10},player:{cancelQueue:noop},
-  answerClock:{stop:noop,start:noop},TrainingTracker:{activity:noop},
+  answerClock:{stop:noop,start:noop},TrainingTracker:{activity:noop,pause:noop,beginAnswer:noop},
   render:noop,renderHeldNotes:noop,renderSelectionPreview:noop,releaseAllKeys:noop,
   clearFeedback:noop,clearPreviewMark:noop,markReference:noop,paintFeedback:noop,
   msg:noop,status:noop,saveSession:noop,saveRow:noop,feedbackText:()=>'',

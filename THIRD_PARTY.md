@@ -21,4 +21,3 @@ SHA-256 of downloaded runtime assets:
 
 ## ZIP support
 
-- JSZip 3.10.1 (`vendor/jszip.min.js`), locally bundled, MIT or GPLv3; see `vendor/JSZip-LICENSE.markdown`. Source: https://github.com/Stuk/jszip. Used for offline image ZIP import/export.

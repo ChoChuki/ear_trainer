@@ -53,7 +53,7 @@ with sync_playwright() as p:
             guess=next(pc for pc in range(12) if pc not in known and pc!=m%12)
             page.locator(f'#apNameKeys [data-pc="{guess}"]').tap()
         page.wait_for_function("phase==='done'");assert page.evaluate('trial.correct');return m
-    start();m=answer_ap();page.locator('#nextButton').tap();page.wait_for_function("phase==='loading'",timeout=3000);assert not page.locator('#answerTimer').is_visible();wait_answer();n=answer_ap();assert m%12!=n%12
+    start();m=answer_ap();page.locator('#nextButton').tap();page.wait_for_function("phase==='loading'",timeout=3000);assert not page.locator('#answerTimer').is_visible();wait_answer();n=answer_ap();assert m!=n
     counts=page.evaluate('maskCounts');assert len(counts)==1 and 3<=len(counts[0])<=4 and len({m%12 for m in counts[0]})==len(counts[0])
     page.locator('#playButton').tap();assert page.locator('#sessionSummary').is_visible()
     # AP board; blind mode does not show feedback, score or allow replay.

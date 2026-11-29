@@ -9,29 +9,41 @@ const choose=TrainingCore.choose;
 // A mixed question keeps one sampled timbre for its entire lifetime.
 function drawTimbre(mode,rng=Math.random){return mode==='mixed'?(rng()<.5?'piano':'violin'):mode;}
 function pitches(instrument,octaves){const [lo,hi]=limits[instrument];return range(lo,hi).filter(p=>octaves.includes(octave(p)));}
+// A selectable octave must contain at least one learning pitch, not just any
+// pitch of the instrument. Other-note foils still use the full selected octave.
+function apOctaves(instrument,known){const [lo,hi]=limits[instrument];return [...new Set(range(lo,hi).filter(m=>known.includes(m%12)).map(octave))];}
 function apPoolValid(pool,known){const pcs=new Set(pool.map(p=>p%12));return pcs.size>=2&&known.length>0&&known.every(pc=>pcs.has(pc));}
 function drawAP(pool,known,previous,recent=[],blind=false,label=null){
- const names=[...new Set(pool.map(m=>m%12))];
- let legal=names.filter(pc=>!TrainingCore.sameNoteName(pc,previous));
- const withoutLabel=legal.filter(pc=>!TrainingCore.sameNoteName(pc,label));
- if(withoutLabel.length)legal=withoutLabel;
+ // Only an exact MIDI pitch can never be repeated. Split the alternatives
+ // before choosing a name: this gives a genuine 10% chance of the same name
+ // in another octave whenever both branches exist, even after feedback.
+ const legal=pool.filter(m=>m!==previous);
  if(!legal.length)return null;
- const target=legal.filter(pc=>known.includes(pc)), foil=legal.filter(pc=>!known.includes(pc));
- let pc;
+ const same=Number.isInteger(previous)?legal.filter(m=>m%12===previous%12):[];
+ const different=legal.filter(m=>!Number.isInteger(previous)||m%12!==previous%12);
+ const candidates=same.length&&(!different.length||Math.random()<.10)?same:different;
+ const names=[...new Set(candidates.map(m=>m%12))];
+ const target=names.filter(pc=>known.includes(pc)),foil=names.filter(pc=>!known.includes(pc));
  const history=[...recent].reverse();
  const anti=pc=>{const age=history.findIndex(m=>m%12===pc);return age===1?.35:age===2||age===3?.8:1;};
- if(blind){pc=choose(legal,legal.map(()=>1));}
+ // Recent labelled notes are a soft preference, not a second prohibition.
+ // In particular, a previous question's feedback must not cancel the 10% branch.
+ const labelWeight=pc=>Number.isInteger(label)&&label!==previous&&pc===label%12?.35:1;
+ let pc;
+ if(blind)pc=choose(names,names.map(labelWeight));
  else{
-  // Probabilities are conditional on the legal pool. A single target
-  // cannot appear twice in a row, so a high conditional chance is needed
-  // to achieve about 45% overall. For two targets, favor them strongly
-  // after a foil, but taper a long target run to break ABAB cycles.
   let run=0;for(const m of history){if(!known.includes(m%12))break;run++;}
-  const share=known.length===1?.83:known.length===2?([.86,.77,.67,.54,.42][Math.min(run,4)]):Math.max(.80,known.length/names.length);
+  const share=known.length===1?.83:known.length===2?([.86,.77,.67,.54,.42][Math.min(run,4)]):Math.max(.80,known.length/12);
   const group=target.length&&foil.length?(Math.random()<share?target:foil):(target.length?target:foil);
-  pc=choose(group,group.map(n=>{const proximity=known.includes(n)?1:Math.min(...known.map(k=>APPitchScience.chromaDistance(n,k)))===1?2:1;return proximity*anti(n);}));
+  pc=choose(group,group.map(n=>{const proximity=known.includes(n)?1:Math.min(...known.map(k=>APPitchScience.chromaDistance(n,k)))===1?2:1;return proximity*anti(n)*labelWeight(n);}));
  }
- return APFocusModel.pickMidi(pc,pool,previous,known,null,{active:!blind,blind,recent,avoid:label,repeatWeight:known.length<=2?.10:.25});
+ const choices=candidates.filter(m=>m%12===pc);
+ if(blind)return choose(choices);
+ return choose(choices,choices.map(m=>{
+  const distance=Number.isInteger(previous)&&Math.abs(m-previous)>=13?1.5:1;
+  const age=history.indexOf(m);
+  return distance*(age>=0&&age<=1?(known.length<=2?.10:.25):age>=2&&age<=3?.65:1);
+ }));
 }
 function rpGroups(lo,hi,min,max,direction,previous=null){
  const groups=[];
@@ -61,5 +73,5 @@ function rpReviewPair(reference,target,distance,lo,hi){
  const r=Math.max(lo+Math.max(0,-signed),Math.min(hi-Math.max(0,signed),reference));
  return [r,r+signed];
 }
-root.UnifiedModel={octave,limits,range,names,pitches,apPoolValid,drawAP,rpGroups,rpPoolValid,drawRP,gradeAP,apReviewPitch,rpReviewPair,drawTimbre};
+root.UnifiedModel={octave,limits,range,names,pitches,apOctaves,apPoolValid,drawAP,rpGroups,rpPoolValid,drawRP,gradeAP,apReviewPitch,rpReviewPair,drawTimbre};
 })(typeof window==='undefined'?globalThis:window);

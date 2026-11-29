@@ -1,5 +1,5 @@
 /* Daily training clock shared by both instruments, with optional cross-device sync.
- * Only explicit training events count; Demo and idle time never do.
+ * Only explicitly opened answer windows count, capped at the deadline and idle limit.
  * Cloud synchronization requires deploying the companion Cloudflare Worker and
  * entering the same 128-bit pairing key and endpoint on every site/device.
  */
@@ -20,7 +20,7 @@
     const state = {endpoint: stored.endpoint || '', key: stored.key || '',
         segments: Array.isArray(stored.segments) ? stored.segments : [],
         pending: [...(Array.isArray(stored.pending) ? stored.pending : []), ...(stored.checkpoint && stored.checkpoint.end > stored.checkpoint.start ? [stored.checkpoint] : [])], remote: stored.remote || null};
-    let active = null, lastAction = 0, uploadBusy = false, pollBusy = false;
+    let active = null, activeUntil = 0, uploadBusy = false, pollBusy = false;
     let announcedDay = null, noticeDay = null, goalTimer;
     const goalText = {
         en:['You’ve practised for 60 minutes today.','Got it'], 'zh-TW':['今天的練習已累計滿 60 分鐘。','知道了'],
@@ -60,8 +60,7 @@
             const cutoff = Date.now() - 100*86400000;
             const merged=mergeSegments([...(disk.segments||[]),...state.segments]);
             const done=new Map(merged.map(row=>[row.id,row.end]));
-            // The initial gallery migration must see the available old history.
-            state.segments=root.EarGallery&&!root.EarGallery.loaded?merged:merged.filter(row=>row.end>=cutoff);
+            state.segments=merged.filter(row=>row.end>=cutoff);
             state.pending=mergeSegments([...(disk.pending||[]),...state.pending]).filter(row=>!done.has(row.id)||done.get(row.id)<row.end);
             localStorage.setItem(STORAGE,JSON.stringify({...state,checkpoint:active ? {...active} : null}));
         } catch (_) {TrainingCore.storageError();}
@@ -88,50 +87,46 @@
     function advanceActive(now) {
         if (!active) return;
         const before = active.end;
-        const end = Math.max(before,Math.min(now,lastAction + IDLE));
+        const end = Math.max(before,Math.min(now,activeUntil));
         while (end - active.start >= SEGMENT_MAX) {
             const boundary = active.start + SEGMENT_MAX;
             state.pending.push({...active,end:boundary});
             active = {id:id(),start:boundary,end:boundary};
         }
         active.end = end;
-        if (end > before) root.EarGallery?.credit(before,end);
     }
     function endActive(now = Date.now()) {
         if (!active) return;
         advanceActive(now);
         if (active.end > active.start) state.pending.push({...active});
-        active = null; save();
+        active = null; activeUntil = 0; save();
     }
-    function activity(kind) {
-        if (!['question','answer','free-play','ap-learning','ap-check','ap-answer','staff-replay'].includes(kind)) return;
-        if (document.hidden || document.querySelector('.app-shell.demo-running')) return;
+    // The unified controller owns this boundary. Legacy activity signals must
+    // not open or extend a window (including answer, timeout and free-play).
+    function activity(_kind) {}
+    function beginAnswer(remainingMs = null) {
         const now = Date.now();
-        if (active && now - lastAction >= IDLE) endActive(now);
-        else advanceActive(now);
-        lastAction = now;
-        if (!active) active = {id:id(), start:now,end:now};
+        endActive(now);
+        if (document.hidden || (document.hasFocus && !document.hasFocus()) || document.querySelector('.app-shell.demo-running')) return;
+        const allowance = remainingMs === null ? IDLE : Math.min(IDLE, Math.max(0, Number.isFinite(remainingMs) ? Math.floor(remainingMs) : 0));
+        if (allowance <= 0) return;
+        activeUntil = now + allowance;
+        active = {id:id(), start:now,end:now};
         save();render();
     }
-    function pause() { endActive(); lastAction = 0; render(); }
+    function pause() { if (!active) return; endActive(); render(); }
     function tick() {
         if (document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus())) {
             pause(); return;
         }
         if (active) {
             const now = Date.now();
-            if (now >= lastAction + IDLE) endActive(now);
+            if (now >= activeUntil) endActive(now);
             else {advanceActive(now); save();}
         }
         render();
     }
     function allLocal() { return [...state.segments,...state.pending,...(active ? [active] : [])]; }
-    // Recover persisted local practice on gallery upgrade/import. Include the
-    // latest checkpoint and merge overlap in the gallery ledger, not cloud totals.
-    function galleryIntervals(){
-        let disk={};try{disk=JSON.parse(localStorage.getItem(STORAGE)||'{}')||{};}catch(_){}
-        return [...allLocal(),...(Array.isArray(disk.segments)?disk.segments:[]),...(Array.isArray(disk.pending)?disk.pending:[]),...(disk.checkpoint?[disk.checkpoint]:[])];
-    }
     function summary() {
         const date = jstDate();
         const localMs = todayMs(allLocal());
@@ -283,6 +278,6 @@
         setInterval(()=>{flush();poll();},15000);
         flush();poll();
     }
-    root.TrainingTracker={activity,pause,summary,jstDate,START_DATE,EXEMPT,GOAL,setLanguage,galleryIntervals};
+    root.TrainingTracker={beginAnswer,activity,pause,summary,jstDate,START_DATE,EXEMPT,GOAL,setLanguage};
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);else setup();
 }(window));
