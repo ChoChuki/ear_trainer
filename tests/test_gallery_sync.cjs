@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { webcrypto, createHash } = require('node:crypto');
 const ROOT = path.resolve(__dirname, '..');
 const JSZip = require(path.join(ROOT, 'vendor/jszip.min.js'));
-const PACK = process.argv[2] || path.resolve(ROOT, '../../release_check/Musik/Ear_Trainer_Gallery_Pack_001.zip');
+const PACK = process.argv[2] || path.resolve(ROOT, 'gallery/2026-11-29_Image_Blind_Box_v6.zip');
 const SOURCE = fs.readFileSync(path.join(ROOT, 'gallery.js'), 'utf8');
 const IDB_SOURCE = fs.readFileSync(path.join(__dirname, 'gallery-memory-idb.js'), 'utf8')
   .replace('stores=new Map()', 'stores=window.__seedGalleryDisk||new Map()');
@@ -48,7 +48,8 @@ class Element extends EventTarget {
   remove() {}
 }
 
-function fixture(entry, files, initialFeed, persisted) {
+function fixture(entry, files, initialFeed, persisted, opts={}) {
+  const base=opts.base||BASE;
   const elements = new Map();
   const element = id => {
     if (!elements.has(id)) elements.set(id, new Element());
@@ -66,7 +67,8 @@ function fixture(entry, files, initialFeed, persisted) {
   const abortError = () => new DOMException('Cancelled', 'AbortError');
   async function fakeFetch(input, options = {}) {
     const url = new URL(String(input));
-    assert.equal(url.origin + url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1), BASE + 'gallery/');
+    if(url.hostname==='api.github.com'){assert.equal(options.credentials,'omit');f.requests.push('github-list');return new Response(JSON.stringify(opts.github||[]),{status:opts.githubStatus||200});}
+    assert.equal(url.origin + url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1), base + 'gallery/');
     assert.equal(options.cache, 'no-store');
     assert.equal(options.credentials, 'same-origin');
     const name = url.pathname.split('/').at(-1);
@@ -98,7 +100,7 @@ function fixture(entry, files, initialFeed, persisted) {
     return new Response(bytes);
   }
   const context = vm.createContext({
-    document, location: new URL(BASE + entry), console, JSZip,
+    document, location: new URL(base + entry), console, JSZip,
     Blob, Response, ReadableStream, URL, TextEncoder, TextDecoder,
     DOMException, Event, AbortController, crypto: webcrypto, structuredClone,
     setTimeout(fn, ms) { const timer = setTimeout(fn, ms); timers.add(timer); return timer; },
@@ -107,7 +109,7 @@ function fixture(entry, files, initialFeed, persisted) {
     clearInterval(timer) { clearInterval(timer); intervals.delete(timer); },
     fetch: fakeFetch,
     indexedDB: { open() { throw new Error('Unexpected non-gallery database'); } },
-    TrainingTracker: { pause() {} },
+    TrainingTracker: { pause() {}, galleryIntervals:()=>opts.rows||[] },
     addEventListener: events.addEventListener.bind(events),
     dispatchEvent: events.dispatchEvent.bind(events),
     __seedGalleryDisk: persisted
@@ -269,6 +271,38 @@ async function run(entry, files, packs) {
   } finally { h.dispose(); }
 }
 
+async function lateImport(files,packs){
+ const start=Date.now()-86400000, rows=[{start,end:start+840000},{start:start+60000,end:start+120000}];
+ let h=fixture('index.html',files,feed([]),undefined,{rows});
+ try{
+  await until(()=>h.context.EarGallery.loaded,'initial migration');
+  assert.equal((await h.state()).bankMs,840000);
+  // Saved practice existed before any pack; 14 min maps to 2 full + 2 min.
+  h.f.manifest=feed([packs[0]]);await until(async()=>{await h.context.EarGallery.syncRemote();return (await h.state()).items.length===10;},'late pack');
+  let s=await h.state();assert.deepEqual(Array.from(s.items,x=>x.ms),[360000,360000,120000,0,0,0,0,0,0,0]);assert.equal(s.bankMs,0);
+  await h.context.EarGallery.credit(start+840000,start+4200000);s=await h.state();assert(s.items.every(x=>x.ms===360000));assert.equal(s.bankMs,600000);
+  const disk=h.context.__galleryDisk;h.dispose();h=fixture('index.html',files,feed([packs[0]]),disk,{rows});await until(()=>h.context.EarGallery.loaded,'reload credit');assert.equal((await h.state()).bankMs,600000);
+  h.f.manifest=feed(packs.slice(0,3));await until(async()=>{await h.context.EarGallery.syncRemote();return (await h.state()).items.length===12;},'later packs');s=await h.state();assert.equal(s.items[10].ms,360000);assert.equal(s.items[11].ms,240000);assert.equal(s.bankMs,0);
+  const backup=await h.context.EarGallery.exportBackup();await h.context.EarGallery.importFile(backup);assert.deepEqual(await h.state(),s);
+  console.log('PASS late import: 14 minutes historical, 70 minutes total, retained excess, reload and backup deduplication');
+ }finally{h.dispose();}
+}
+async function githubDiscovery(files,packs){
+ const base='https://chochuki.github.io/ear_trainer/', bytes=files[packs[0].file];
+ const gitSha=buf=>createHash('sha1').update(Buffer.from('blob '+buf.length+'\0')).update(buf).digest('hex');
+ const opts={base,github:[{name:packs[0].file,type:'file',size:bytes.length,sha:gitSha(bytes)}]};
+ let h=fixture('index.html',files,feed([]),undefined,opts);
+ try{
+  await until(async()=>h.context.EarGallery.loaded&&(await h.state()).items.length===10,'GitHub discovery');assert.equal(h.count('github-list'),1);assert.equal(h.count(packs[0].file),1);
+  const s=await h.state();assert(s.remotePacks.includes('gh-'+gitSha(bytes)));await h.context.EarGallery.syncRemote();assert.equal(h.count(packs[0].file),1);
+  // A new filename appears with no manifest changes; Pages still serving old bytes is rejected.
+  const next=files[packs[1].file];opts.github.push({name:packs[1].file,type:'file',size:next.length,sha:gitSha(next)});
+  const corrupt=Buffer.from(next);corrupt[corrupt.length-1]^=1;h.f.override[packs[1].file]=corrupt;await h.context.EarGallery.syncRemote();assert.deepEqual(await h.state(),s);
+  delete h.f.override[packs[1].file];await h.context.EarGallery.syncRemote();assert.equal((await h.state()).items.length,11);assert.equal(h.count(packs[0].file),1);
+  console.log('PASS GitHub directory discovery: no manifest edit, Git blob validation, retry after deployment, dedupe');
+ }finally{h.dispose();}
+}
+
 (async () => {
   const original = fs.readFileSync(PACK), zip = await JSZip.loadAsync(original);
   const imageName = Object.keys(zip.files).find(name => /\.(jpe?g|png|webp)$/i.test(name));
@@ -283,4 +317,7 @@ async function run(entry, files, packs) {
   const packs = Object.entries(files).map(([name, bytes], i) => packEntry('fixture-pack-' + (i + 1), name, bytes));
   await run('index.html', files, packs);
   await run('single-file/index.html', files, packs);
+  await lateImport(files,packs);
+  await githubDiscovery(files,packs);
+
 })().catch(error => { console.error(error); process.exitCode = 1; });

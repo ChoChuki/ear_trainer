@@ -97,7 +97,7 @@
         }
         return result;
     }
-    function pickMidi(pc, pitches, previous, known, example = null, {blind = false, avoid = null, active = false, recent = []} = {}) {
+    function pickMidi(pc, pitches, previous, known, example = null, {blind = false, avoid = null, active = false, recent = [], repeatWeight = .25} = {}) {
         const available = [...new Set(pitches.map(midi => midi % 12))];
         let legal = available.filter(name => !TrainingCore.sameNoteName(name, previous));
         // 2.8.2: a labelled example heard just before the question counts as its previous note too.
@@ -121,7 +121,7 @@
             return TrainingCore.choose(choices, choices.map(midi => {
                 const distance = Number.isInteger(anchor) && Math.abs(midi - anchor) >= 13 ? 1.5 : 1;
                 const age = [...recent].reverse().indexOf(midi);
-                return distance * (age >= 0 && age <= 1 ? .25 : age >= 2 && age <= 3 ? .65 : 1);
+                return distance * (age >= 0 && age <= 1 ? repeatWeight : age >= 2 && age <= 3 ? .65 : 1);
             }));
         }
         return blind ? TrainingCore.choose(choices) : TrainingCore.farPitch(choices, example ?? previous);

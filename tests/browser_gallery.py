@@ -32,16 +32,31 @@ with sync_playwright() as p:
   page.route('http://ear-trainer.test/**',route)
   page.goto('http://ear-trainer.test/'+ENTRY,wait_until='domcontentloaded')
  page.wait_for_function('ready&&EarGallery.loaded',timeout=20000)
- assert page.text_content('#appVersion')=='3.1.1'
+ assert page.text_content('#appVersion')=='3.1.2'
  assert page.locator('#todayTraining').is_visible();assert page.text_content('#todayTraining').endswith('00:00')
  page.locator('#galleryManage summary').tap();page.locator('#galleryFile').set_input_files(str(PACK));page.wait_for_function("!EarGallery.busy && document.getElementById('galleryNotice').textContent.includes('Added 10')",timeout=25000)
  state=lambda:page.evaluate('EarGallery.readState()')
  s=state();assert len(s['items'])==10 and all(x['ms']==0 for x in s['items']);ids=[x['id'] for x in s['items']]
  assert not page.locator('#galleryProgress').is_visible();assert page.locator('#galleryCollectionGrid img').count()==0
+ if MEMORY:
+  normalized=page.evaluate('''async()=>{const a=[];for(const [id,blob] of window.__galleryDisk.get('images')){const bm=await createImageBitmap(blob);a.push({w:bm.width,h:bm.height,size:blob.size});bm.close();}return a;}''')
+  assert len(normalized)==10 and max(max(x['w'],x['h']) for x in normalized)<=1536
+  if 'Blind_Box_v6' in PACK.name:
+   assert any(x['h']>x['w'] for x in normalized)
+   optimized=ROOT/'gallery/2026-11-29_Image_Blind_Box_v6.zip'
+   page.locator('#galleryFile').set_input_files(str(optimized));page.wait_for_function("!EarGallery.busy && document.getElementById('galleryNotice').textContent.includes('Added 0')",timeout=25000)
+   assert [x['id'] for x in state()['items']]==ids
+   print('PASS raw/optimized deduplication; normalized total bytes',sum(x['size'] for x in normalized),flush=True)
  page.locator('#galleryFile').set_input_files(str(PACK));page.wait_for_function("!EarGallery.busy && document.getElementById('galleryNotice').textContent.includes('Added 0')",timeout=25000);assert [x['id'] for x in state()['items']]==ids
  page.locator('#galleryCollection').tap();assert page.locator('#galleryCollectionGrid img').count()==0
  page.locator('#modeSelect').select_option('interval');page.locator('#answerLimitSelect').fill('0');page.locator('#answerLimitSelect').press('Tab');page.locator('#playButton').tap();page.wait_for_function("phase==='answer'",timeout=10000)
- assert page.locator('#galleryProgress').is_visible();assert page.locator('#galleryManage').is_hidden();page.wait_for_timeout(2200)
+ assert page.locator('#galleryProgress').is_visible();assert page.locator('#galleryManage').is_hidden()
+ page.wait_for_function("document.getElementById('galleryImage').naturalWidth>0")
+ for w,h in [(390,844),(320,568),(1280,800)]:
+  page.set_viewport_size({'width':w,'height':h});page.evaluate('window.scrollTo(0,0)')
+  m=page.evaluate('''()=>{const r=id=>document.getElementById(id).getBoundingClientRect();return {g:r('galleryProgress').bottom,c:r('controls').top,fit:getComputedStyle(document.getElementById('galleryImage')).objectFit};}''')
+  assert m['g']<=m['c']+1 and m['fit']=='contain',m
+ page.set_viewport_size({'width':390,'height':844});page.wait_for_timeout(2200)
  assert state()['items'][0]['ms']>=1000;assert page.text_content('#todayTraining')!='Today 00:00'
  q=page.evaluate('trial');wrong=1 if q['size']!=1 else 2;page.locator(f'#intervalAnswers [data-interval="{wrong}"]').tap();page.wait_for_function("phase==='done'");assert page.evaluate('session.reviewPaused&&nextTimer===null');page.wait_for_timeout(2400);assert page.evaluate("phase==='done'")
  page.locator('#playButton').tap();page.wait_for_timeout(100);s=state();ms=s['items'][0]['ms'];page.wait_for_timeout(1200);assert state()['items'][0]['ms']==ms
@@ -70,7 +85,7 @@ with sync_playwright() as p:
   manifest=json.loads(z.read('manifest.json'));assert len(manifest['images'])==10 and manifest['images'][0]['ms']==360000 and manifest['images'][1]['ms']==2000
  page.locator('#galleryFile').set_input_files(str(backup));page.wait_for_function("!EarGallery.busy && document.getElementById('galleryNotice').textContent.includes('Added 0')",timeout=25000);assert state()['items'][1]['ms']==2000
  page.locator('#galleryFile').set_input_files({'name':'broken.zip','mimeType':'application/zip','buffer':b'broken'});page.wait_for_function("!EarGallery.busy && document.getElementById('galleryNotice').textContent.includes('Cannot import')");assert len(state()['items'])==10
- page.locator('#galleryEnabled').uncheck();page.wait_for_function('EarGallery.readState().then(s=>!s.enabled)');page.evaluate('''async()=>{const s=await EarGallery.readState();await EarGallery.credit(s.lastEnd,s.lastEnd+360000)}''');assert state()['items'][1]['ms']==2000
+ page.locator('#galleryEnabled').uncheck();page.wait_for_function('EarGallery.readState().then(s=>!s.enabled)');page.evaluate('''async()=>{const s=await EarGallery.readState();await EarGallery.credit(s.lastEnd,s.lastEnd+360000)}''');assert state()['items'][1]['ms']==2000 and state()['bankMs']==360000
  assert not errors,errors
  print('PASS',ENTRY,'real ZIP import, duplicate, no spoiler, RP activity and pause, exact 360s, overlapping credit, reload, unlocked-only collection, backup, bad ZIP, disable',flush=True)
  b.close()

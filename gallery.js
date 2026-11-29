@@ -25,31 +25,85 @@ async function mutate(fn){const db=await open();return new Promise((resolve,reje
 function serial(fn){const p=queue.then(fn);queue=p.catch(()=>{});return p;}
 const current=s=>s.items.find(x=>x.ms<DURATION)||null;
 const unlocked=s=>s.items.filter(x=>x.ms>=DURATION);
-function allocate(s,start,end){if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return 0;const delta=Math.max(0,end-Math.max(start,s.lastEnd||0));s.lastEnd=Math.max(s.lastEnd||0,end);if(!s.enabled)return 0;let left=delta;for(const item of s.items){if(!left)break;const add=Math.min(left,Math.max(0,DURATION-item.ms));item.ms+=add;left-=add;}return delta-left;}
+// Durable unspent time. Keep it even when the queue is empty or rewards hidden.
+const spent=s=>s.items.reduce((n,x)=>n+Math.max(0,Math.min(DURATION,x.ms||0)),0);
+function distribute(s){if(!s.enabled)return;let left=Math.max(0,s.bankMs||0);for(const item of s.items){if(left<=0)break;const add=Math.min(left,Math.max(0,DURATION-item.ms));item.ms+=add;left-=add;}s.bankMs=left;}
+function intervals(){return root.TrainingTracker?.galleryIntervals?.()||[];}
+function union(rows,after=0){let end=after,ms=0;for(const r of rows.filter(r=>Number.isFinite(r.start)&&Number.isFinite(r.end)&&r.end>r.start).sort((a,b)=>a.start-b.start)){ms+=Math.max(0,r.end-Math.max(r.start,end));end=Math.max(end,r.end);}return {ms,end};}
+function reconcile(s,rows){
+ // First upgrade: recover the available local training history, less the
+ // time already represented by existing unlocked/partial images.
+ if(!Number.isFinite(s.bankMs)){const all=union(rows);s.bankMs=Math.max(0,all.ms-spent(s));s.lastEnd=Math.max(s.lastEnd||0,all.end);}
+ else{const added=union(rows,s.lastEnd||0);s.bankMs+=added.ms;s.lastEnd=added.end;}
+ distribute(s);
+}
+function allocate(s,start,end){if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return;const delta=Math.max(0,end-Math.max(start,s.lastEnd||0));s.lastEnd=Math.max(s.lastEnd||0,end);s.bankMs=Math.max(0,s.bankMs||0)+delta;distribute(s);}
 function storageFail(){status=11;render();}
-function credit(start,end){if(!loaded||end<=start||!state.enabled||!current(state))return Promise.resolve();return serial(async()=>{const before=current(state)?.id;await mutate(s=>allocate(s,start,end));const completed=before&&state.items.find(x=>x.id===before)?.ms>=DURATION;if(completed){hold=before;clearTimeout(holdTimer);holdTimer=setTimeout(()=>{hold=null;render();},3000);}render();}).catch(storageFail);}
+function credit(start,end){if(!loaded||end<=start)return Promise.resolve();return serial(async()=>{const before=current(state)?.id;await mutate(s=>{if(!Number.isFinite(s.bankMs))reconcile(s,intervals());allocate(s,start,end);});const completed=before&&state.items.find(x=>x.id===before)?.ms>=DURATION;if(completed){hold=before;clearTimeout(holdTimer);holdTimer=setTimeout(()=>{hold=null;render();},3000);}render();}).catch(storageFail);}
 const crcTable=Uint32Array.from({length:256},(_,i)=>{for(let j=0;j<8;j++)i=(i&1)?0xedb88320^(i>>>1):i>>>1;return i>>>0;});
 function crc(bytes){let c=0xffffffff;for(const b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0;}
 function mime(bytes){if(bytes.length>4&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'image/jpeg';if(bytes.length>8&&[137,80,78,71,13,10,26,10].every((x,i)=>bytes[i]===x))return 'image/png';if(bytes.length>12&&String.fromCharCode(...bytes.slice(0,4))==='RIFF'&&String.fromCharCode(...bytes.slice(8,12))==='WEBP')return 'image/webp';throw Error('image format');}
 async function bytesOf(entry,limit){if(!entry||entry.dir||!Number.isFinite(entry._data?.uncompressedSize)||entry._data.uncompressedSize>limit)throw Error('entry limit');const bytes=await entry.async('uint8array');if(bytes.length>limit||bytes.length!==entry._data.uncompressedSize||crc(bytes)!==(entry._data.crc32>>>0))throw Error('entry CRC');return bytes;}
 function shuffle(items){for(let i=items.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[items[i],items[j]]=[items[j],items[i]];}return items;}
-async function parse(file){if(!file||file.size>MAX_ZIP)throw Error('archive size');const zip=await JSZip.loadAsync(await file.arrayBuffer());const entries=Object.values(zip.files);if(entries.length>MAX_IMAGES*3+10)throw Error('entry count');let list,backup=false;const mf=zip.file('manifest.json');if(mf){const m=JSON.parse(new TextDecoder().decode(await bytesOf(mf,256*1024)));backup=m.format==='ear-trainer-gallery-backup';if(m.version!==1||(!backup&&m.format!=='ear-trainer-gallery-pack')||!Array.isArray(m.images)||(!backup&&m.imageCount!==m.images.length))throw Error('manifest');list=m.images.map(x=>backup?{path:x.path,ms:x.ms}:{path:x,ms:0});}else list=entries.filter(x=>!x.dir&&/\.(jpe?g|png|webp)$/i.test(x.name)&&!x.name.startsWith('__MACOSX/')).map(x=>({path:x.name,ms:0}));
- if(!list.length||list.length>MAX_IMAGES||new Set(list.map(x=>x.path)).size!==list.length)throw Error('image count');let total=0;for(const x of list){if(typeof x.path!=='string'||!Number.isFinite(x.ms)||x.ms<0||x.ms>DURATION)throw Error('manifest entry');const e=zip.file(x.path);if(!e||e.dir||!Number.isFinite(e._data?.uncompressedSize)||e._data.uncompressedSize>MAX_IMAGE)throw Error('image size');total+=e._data.uncompressedSize;}if(total>MAX_ZIP)throw Error('expanded size');const records=[];for(const x of list){const bytes=await bytesOf(zip.file(x.path),MAX_IMAGE),type=mime(bytes),id='img-'+crc(bytes).toString(16).padStart(8,'0')+'-'+bytes.length;records.push({id,ms:Math.floor(x.ms),mime:type,blob:new Blob([bytes],{type})});}return backup?records:shuffle(records);}
-async function importFile(file,remotePackId=null,canCommit=null){const records=await parse(file);return serial(async()=>{const result=await mutate((s,images)=>{if(canCommit&&!canCommit())throw new DOMException('Import cancelled','AbortError');let n=0,d=0;const map=new Map(s.items.map(x=>[x.id,x]));for(const r of records){const old=map.get(r.id);if(old){old.ms=Math.max(old.ms,r.ms);d++;}else{const item={id:r.id,mime:r.mime,ms:r.ms};images.put(r.blob,r.id);s.items.push(item);map.set(r.id,item);n++;}}if(remotePackId)s.remotePacks=[...new Set([...(s.remotePacks||[]),remotePackId])];return {n,d};});render();return result;});}
+// Normalize large artwork without changing its aspect ratio. Preserve original
+// byte identity for deduplication (including across encoder versions/devices).
+async function normalizeImage(bytes,type){
+ const original=new Blob([bytes],{type});
+ const canvas=document.createElement('canvas');
+ // Non-browser model tests do not provide a Canvas decoder.
+ if(typeof canvas.getContext!=='function')return original;
+ let image,url;
+ try{
+  if(typeof createImageBitmap==='function'){
+   try{image=await createImageBitmap(original);}catch(_){/* Safari/codec fallback */}
+  }
+  if(!image){url=URL.createObjectURL(original);image=await new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('image decode'));im.src=url;});}
+  const w=image.width||image.naturalWidth,h=image.height||image.naturalHeight;
+  if(!w||!h||w*h>40000000)throw Error('image dimensions');
+  const scale=Math.min(1,1536/Math.max(w,h));
+  if(scale===1&&original.size<=400*1024)return original;
+  canvas.width=Math.max(1,Math.round(w*scale));canvas.height=Math.max(1,Math.round(h*scale));
+  const ctx=canvas.getContext('2d');if(!ctx)throw Error('canvas');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
+  const compressed=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.90));
+  if(!compressed)throw Error('image encoding');return scale<1||compressed.size<original.size?compressed:original;
+ }finally{image?.close?.();if(url)URL.revokeObjectURL(url);canvas.width=canvas.height=1;}
+}
+async function parse(file){
+ if(!file||file.size>MAX_ZIP)throw Error('archive size');const zip=await JSZip.loadAsync(await file.arrayBuffer());const entries=Object.values(zip.files);if(entries.length>MAX_IMAGES*3+10)throw Error('entry count');
+ let list,backup=false,backupTotal=null;const mf=zip.file('manifest.json');
+ if(mf){const m=JSON.parse(new TextDecoder().decode(await bytesOf(mf,256*1024)));backup=m.format==='ear-trainer-gallery-backup';if(m.version!==1||(!backup&&m.format!=='ear-trainer-gallery-pack')||!Array.isArray(m.images)||(!backup&&m.imageCount!==m.images.length))throw Error('manifest');
+  list=m.images.map(x=>backup?{path:x.path,ms:x.ms,id:x.id}:{path:x,ms:0,id:m.originalIds?.[x]});if(backup&&Number.isSafeInteger(m.totalCreditMs)&&m.totalCreditMs>=0)backupTotal=m.totalCreditMs;
+ }else list=entries.filter(x=>!x.dir&&/\.(jpe?g|png|webp)$/i.test(x.name)&&!x.name.startsWith('__MACOSX/')).map(x=>({path:x.name,ms:0}));
+ if((!list.length&&!backup)||list.length>MAX_IMAGES||new Set(list.map(x=>x.path)).size!==list.length)throw Error('image count');let total=0;
+ for(const x of list){if(typeof x.path!=='string'||!Number.isFinite(x.ms)||x.ms<0||x.ms>DURATION)throw Error('manifest entry');const e=zip.file(x.path);if(!e||e.dir||!Number.isFinite(e._data?.uncompressedSize)||e._data.uncompressedSize>MAX_IMAGE)throw Error('image size');total+=e._data.uncompressedSize;}if(total>MAX_ZIP)throw Error('expanded size');
+ const records=[];for(const x of list){const bytes=await bytesOf(zip.file(x.path),MAX_IMAGE),type=mime(bytes),originalId='img-'+crc(bytes).toString(16).padStart(8,'0')+'-'+bytes.length;
+  const id=typeof x.id==='string'&&/^img-[a-f0-9]{8}-[0-9]+$/.test(x.id)?x.id:originalId;
+  // Backups contain previously normalized bytes; do not repeatedly re-encode.
+  const blob=backup?new Blob([bytes],{type}):await normalizeImage(bytes,type);records.push({id,ms:Math.floor(x.ms),mime:blob.type,blob});
+ }return {records:backup?records:shuffle(records),backupTotal};
+}
+async function importFile(file,remotePackId=null,canCommit=null){const {records,backupTotal}=await parse(file);return serial(async()=>{const result=await mutate((s,images)=>{
+ if(canCommit&&!canCommit())throw new DOMException('Import cancelled','AbortError');reconcile(s,intervals());const entitled=spent(s)+s.bankMs;let n=0,d=0;const map=new Map(s.items.map(x=>[x.id,x]));
+ for(const r of records){const old=map.get(r.id);if(old){old.ms=Math.max(old.ms,r.ms);d++;}else{const item={id:r.id,mime:r.mime,ms:r.ms};images.put(r.blob,r.id);s.items.push(item);map.set(r.id,item);n++;}}
+ // A backup is a cumulative entitlement, not an additional time award.
+ // Reimporting an older backup must not replenish already spent credit.
+ s.bankMs=Math.max(0,Math.max(entitled,backupTotal??0)-spent(s));distribute(s);
+ if(remotePackId)s.remotePacks=[...new Set([...(s.remotePacks||[]),remotePackId])];return {n,d};});render();return result;});}
+function bankLabel(){return ({en:'saved time','zh-TW':'已累積待兌換',ja:'繰越時間',de:'Zeitguthaben',it:'tempo accumulato',el:'αποθηκευμένος χρόνος'})[document.documentElement.lang]||'saved time';}
 function format(ms){const n=Math.max(0,Math.floor(ms/1000));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');}
 function text(id,value){const e=$(id);if(e&&e.textContent!==value)e.textContent=value;}
 function releasePreview(){imageToken++;if(shownURL)URL.revokeObjectURL(shownURL);shownURL=null;shownId=null;$('galleryImage')?.removeAttribute('src');}
 async function showPreview(item){if(!item){releasePreview();return;}if(item.id===shownId)return;releasePreview();shownId=item.id;const token=imageToken;try{const blob=await readImage(item.id);if(token!==imageToken)return;if(!blob)throw Error('missing image');shownURL=URL.createObjectURL(blob);$('galleryImage').src=shownURL;}catch(_){if(token===imageToken){storageFail();}}}
-function render(){if(!$('galleryManage'))return;const done=unlocked(state).length, waiting=state.items.length-done;const visible=loaded&&state.enabled&&state.items.length>0&&(practice||free);$('galleryProgress').hidden=!visible;$('galleryEnabled').checked=state.enabled;$('galleryEnabled').disabled=!loaded||busy;$('galleryImport').disabled=!loaded||busy;$('galleryBackup').disabled=!loaded||busy||!state.items.length;$('galleryCollection').disabled=!loaded||busy;$('galleryManage').hidden=practice;
+function render(){if(!$('galleryManage'))return;const done=unlocked(state).length, waiting=state.items.length-done;const visible=loaded&&state.enabled&&state.items.length>0&&(practice||free);$('galleryProgress').hidden=!visible;document.querySelector?.('.app-shell')?.classList.toggle('has-gallery',visible);$('galleryEnabled').checked=state.enabled;$('galleryEnabled').disabled=!loaded||busy;$('galleryImport').disabled=!loaded||busy;$('galleryBackup').disabled=!loaded||busy||!state.items.length&&!state.bankMs;$('galleryCollection').disabled=!loaded||busy;$('galleryManage').hidden=practice;
  for(const [id,i] of [['galleryTitle',0],['galleryImport',1],['galleryCollection',2],['galleryEnabledLabel',3],['galleryBackup',12],['galleryClose',17],['galleryPrev',18],['galleryNext',19],['galleryLocal',21],['galleryRule',22]])text(id,tr(i));
- text('galleryCounts',`${tr(4)} ${done} · ${tr(5)} ${waiting}`);text('galleryNotice',typeof status==='number'?tr(status):status);
+ text('galleryCounts',`${tr(4)} ${done} · ${tr(5)} ${waiting}${state.bankMs?` · ${format(state.bankMs)} ${bankLabel()}`:''}`);text('galleryNotice',typeof status==='number'?tr(status):status);
  if(!visible){if(shownId)releasePreview();return;}const item=(hold&&state.items.find(x=>x.id===hold))||current(state)||state.items.at(-1),p=Math.min(1,item.ms/DURATION);const index=state.items.indexOf(item)+1;showPreview(item);$('galleryImage').style.filter=p===1?'none':`blur(${24*Math.pow(1-p,1.2)}px)`;$('galleryVeil').style.opacity=String(1-p);$('galleryBar').style.width=(p*100)+'%';text('galleryProgressTitle',hold?tr(20):waiting?`${tr(6)} ${index}/${state.items.length}`:tr(7));text('galleryProgressTime',`${format(item.ms)} / 06:00 · ${p===1?'100':(p*100).toFixed(1)}%`);}
 function setPractice(active,isFree){if(practice!==active||free!==isFree){practice=active;free=isFree;if(active||isFree)syncController?.abort();if(active){$('galleryCollectionPanel').hidden=true;clearCollection();}render();if(!active&&!isFree)requestSync(true);}}
 function clearCollection(){collectionToken++;for(const url of collectionURLs)URL.revokeObjectURL(url);collectionURLs=[];$('galleryCollectionGrid').replaceChildren();}
 async function showCollection(){clearCollection();const token=collectionToken;const items=unlocked(state),max=Math.max(0,Math.ceil(items.length/12)-1);collectionPage=Math.min(max,Math.max(0,collectionPage));$('galleryCollectionPanel').hidden=false;const grid=$('galleryCollectionGrid');$('galleryPrev').disabled=collectionPage===0;$('galleryNext').disabled=collectionPage>=max;text('galleryPage',items.length?`${collectionPage+1}/${max+1}`:tr(16));for(const item of items.slice(collectionPage*12,collectionPage*12+12)){try{const blob=await readImage(item.id);if(token!==collectionToken)return;if(!blob)continue;const url=URL.createObjectURL(blob);collectionURLs.push(url);const b=document.createElement('button'),img=document.createElement('img');b.type='button';b.className='gallery-tile';img.src=url;img.alt=`${tr(6)} ${state.items.indexOf(item)+1}`;b.append(img);b.onclick=()=>openDetail(item);grid.append(b);}catch(_){storageFail();}}}
 async function openDetail(item){if(practice||item.ms<DURATION)return;try{const blob=await readImage(item.id);if(!blob||practice)return;if(detailURL)URL.revokeObjectURL(detailURL);detailURL=URL.createObjectURL(blob);$('galleryDetailImage').src=detailURL;const dialog=$('galleryDetail');if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');}catch(_){storageFail();}}
 function closeDetail(){if(detailURL)URL.revokeObjectURL(detailURL);detailURL=null;$('galleryDetailImage').removeAttribute('src');}
-async function exportBackup(){const s=await readState();if(!s.items.length||s.items.length>MAX_IMAGES)throw Error('backup size');const zip=new JSZip(),list=[];let size=0;for(let i=0;i<s.items.length;i++){const item=s.items[i],blob=await readImage(item.id);if(!blob)throw Error('missing');size+=blob.size;if(size>MAX_ZIP-1024*1024)throw Error('backup size');const path=`images/${String(i+1).padStart(3,'0')}.${item.mime==='image/jpeg'?'jpg':item.mime==='image/png'?'png':'webp'}`;zip.file(path,blob);list.push({path,ms:item.ms});}zip.file('manifest.json',JSON.stringify({format:'ear-trainer-gallery-backup',version:1,secondsPerImage:360,images:list}));return zip.generateAsync({type:'blob',compression:'STORE'});}
+async function exportBackup(){const s=await readState();if(s.items.length>MAX_IMAGES)throw Error('backup size');const zip=new JSZip(),list=[];let size=0;for(let i=0;i<s.items.length;i++){const item=s.items[i],blob=await readImage(item.id);if(!blob)throw Error('missing');size+=blob.size;if(size>MAX_ZIP-1024*1024)throw Error('backup size');const path=`images/${String(i+1).padStart(3,'0')}.${item.mime==='image/jpeg'?'jpg':item.mime==='image/png'?'png':'webp'}`;zip.file(path,await blob.arrayBuffer());list.push({path,id:item.id,ms:item.ms});}zip.file('manifest.json',JSON.stringify({format:'ear-trainer-gallery-backup',version:1,secondsPerImage:360,totalCreditMs:spent(s)+(s.bankMs||0),images:list}));return new Blob([await zip.generateAsync({type:'uint8array',compression:'STORE'})],{type:'application/zip'});}
 function setBusy(v){busy=v;render();root.dispatchEvent(new Event('gallery-busy'));}
 
 const SYNC_INTERVAL=300000;
@@ -87,58 +141,64 @@ async function limitedBytes(response,limit,exact=false){
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
  return bytes;
 }
+async function getPacks(url,options){
+ const packs=new Map();
+ try{
+  const response=await fetch(url,options);
+  if(response.ok){const m=JSON.parse(new TextDecoder().decode(await limitedBytes(response,256*1024)));
+   if(m.format!=='ear-trainer-gallery-feed'||m.version!==1||!Array.isArray(m.packs)||m.packs.length>1000)throw Error('feed');
+   const ids=new Set();for(const pack of m.packs){if(!pack||typeof pack.id!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(pack.id)||ids.has(pack.id)||typeof pack.file!=='string'||!/^[-a-zA-Z0-9_.]+\.zip$/i.test(pack.file)||pack.file.includes('..')||!Number.isInteger(pack.bytes)||pack.bytes<=0||pack.bytes>MAX_ZIP||typeof pack.sha256!=='string'||! /^[a-f0-9]{64}$/.test(pack.sha256))throw Error('feed entry');ids.add(pack.id);}
+   for(const pack of m.packs)packs.set(pack.file,pack);
+  }
+ }catch(error){if(options.signal.aborted)throw error;}
+ // Static GitHub Pages has no directory listing. Its public repository API
+ // supplies the filenames and Git blob digests, without a token or paid API.
+ if(url.hostname==='chochuki.github.io'&&url.pathname.toLowerCase().startsWith('/ear_trainer/gallery/')){
+  try{
+   const response=await fetch('https://api.github.com/repos/ChoChuki/ear_trainer/contents/gallery?ref=main',{...options,credentials:'omit'});
+   if(response.ok){const list=JSON.parse(new TextDecoder().decode(await limitedBytes(response,2*1024*1024)));
+    if(Array.isArray(list))for(const item of list){const file=item.name;
+     if(item.type!=='file'||typeof file!=='string'||!/^[-a-zA-Z0-9_.]+\.zip$/i.test(file)||file.includes('..')||!Number.isInteger(item.size)||item.size<=0||item.size>MAX_ZIP||! /^[a-f0-9]{40}$/.test(item.sha))continue;
+     // Existing explicit feed entries retain their identity. Upload new packs
+     // under unique names; a Git blob id uniquely identifies unlisted packs.
+     if(!packs.has(file))packs.set(file,{id:'gh-'+item.sha,file,bytes:item.size,gitSha:item.sha});
+    }
+   }
+  }catch(error){if(options.signal.aborted)throw error;}
+ }
+ return [...packs.values()].sort((a,b)=>a.file.localeCompare(b.file));
+}
+async function verifyPack(bytes,pack){
+ let algorithm='SHA-256',data=bytes,expected=pack.sha256;
+ if(pack.gitSha){const prefix=new TextEncoder().encode('blob '+bytes.length+'\0');data=new Uint8Array(prefix.length+bytes.length);data.set(prefix);data.set(bytes,prefix.length);algorithm='SHA-1';expected=pack.gitSha;}
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest(algorithm,data)),x=>x.toString(16).padStart(2,'0')).join('');if(hash!==expected)throw Error('pack checksum');
+}
 async function syncRemote(){
  if(!syncAllowed()||busy||syncController)return false;
  const controller=new AbortController();syncController=controller;lastSync=Date.now();
- const timeout=setTimeout(()=>controller.abort(),60000);
- let added=false;
+ const timeout=setTimeout(()=>controller.abort(),120000);let added=false;
  const mayContinue=()=>!controller.signal.aborted&&syncAllowed();
  const options={cache:'no-store',credentials:'same-origin',signal:controller.signal};
  try{
-  const url=feedURL(), response=await fetch(url,options);
-  if(!response.ok)return false;
-  const manifest=JSON.parse(new TextDecoder().decode(await limitedBytes(response,256*1024)));
-  if(manifest.format!=='ear-trainer-gallery-feed'||manifest.version!==1||!Array.isArray(manifest.packs)||manifest.packs.length>1000)throw Error('feed');
-  const ids=new Set();
-  for(const pack of manifest.packs){
-   if(!pack||typeof pack.id!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(pack.id)||ids.has(pack.id)||
-    typeof pack.file!=='string'||!/^[-a-zA-Z0-9_]+\.zip$/.test(pack.file)||
-    !Number.isInteger(pack.bytes)||pack.bytes<=0||pack.bytes>MAX_ZIP||
-    typeof pack.sha256!=='string'||!/[a-f0-9]{64}/.test(pack.sha256)||pack.sha256.length!==64)throw Error('feed entry');
-   ids.add(pack.id);
-  }
-  for(const pack of manifest.packs){
+  const url=feedURL(),packs=await getPacks(url,options);
+  for(const pack of packs){
    if(!mayContinue()||busy)break;
-   state=await readState();
-   if(!mayContinue()||busy)break;
-   if((state.remotePacks||[]).includes(pack.id))continue;
-   const download=await fetch(new URL(pack.file,url),options);
-   if(!download.ok)throw Error('pack download');
-   const bytes=await limitedBytes(download,pack.bytes,true);
-   if(!mayContinue()||busy)break;
-   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('');
-   if(hash!==pack.sha256)throw Error('pack checksum');
-   if(!mayContinue()||busy)break;
-   // Only the short validated import locks Start; a network download never does.
-   root.TrainingTracker?.pause();status=8;setBusy(true);
+   state=await readState();if(!mayContinue()||busy)break;if((state.remotePacks||[]).includes(pack.id))continue;
    try{
-    const result=await importFile(new Blob([bytes],{type:'application/zip'}),pack.id,mayContinue);
-    status=tr(9,result);added=true;
-   }catch(error){
-    if(error.name==='AbortError')status='';else status=10;
-    throw error;
-   }finally{setBusy(false);}
+    const download=await fetch(new URL(pack.file,url),options);if(!download.ok)throw Error('pack download');
+    const bytes=await limitedBytes(download,pack.bytes,true);if(!mayContinue()||busy)break;
+    await verifyPack(bytes,pack);if(!mayContinue()||busy)break;
+    // Only the validated local import locks Start, not the download.
+    root.TrainingTracker?.pause();status=8;setBusy(true);
+    try{const result=await importFile(new Blob([bytes],{type:'application/zip'}),pack.id,mayContinue);status=tr(9,result);added=true;}
+    finally{setBusy(false);}
+   }catch(error){if(controller.signal.aborted)break;status=10;render();/* A later pack can still succeed. */}
   }
- }catch(_){
-  // Offline, missing feed and damaged downloads must not interrupt training.
- }finally{
-  clearTimeout(timeout);syncController=null;
-  const again=syncAgain;syncAgain=false;
-  if(again)requestSync(true);
- }
+ }catch(_){/* Missing/invalid feed and offline never interrupt practice. */}
+ finally{clearTimeout(timeout);syncController=null;const again=syncAgain;syncAgain=false;if(again)requestSync(true);}
  return added;
 }
-async function setup(){try{state=await readState();loaded=true;render();}catch(_){storageFail();} $('galleryImport').onclick=()=>$('galleryFile').click();$('galleryFile').onchange=async e=>{const files=[...e.target.files];if(!files.length||practice||busy)return;root.TrainingTracker?.pause();status=8;setBusy(true);let n=0,d=0,failed=false;for(const file of files){try{const result=await importFile(file);n+=result.n;d+=result.d;}catch(_){failed=true;}}status=failed?(n||d?tr(9,{n,d})+' '+tr(10):10):tr(9,{n,d});e.target.value='';setBusy(false);if(!$('galleryCollectionPanel').hidden)showCollection();};$('galleryEnabled').onchange=e=>{const value=e.target.checked;root.TrainingTracker?.pause();serial(async()=>{await mutate(s=>{s.enabled=value;});render();if(value)requestSync(true);else syncController?.abort();}).catch(storageFail);};$('galleryCollection').onclick=()=>{root.TrainingTracker?.pause();if($('galleryCollectionPanel').hidden){collectionPage=0;showCollection();}else{$('galleryCollectionPanel').hidden=true;clearCollection();}};$('galleryPrev').onclick=()=>{collectionPage--;showCollection();};$('galleryNext').onclick=()=>{collectionPage++;showCollection();};$('galleryClose').onclick=()=>{const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}};$('galleryDetail').addEventListener('close',closeDetail);$('galleryBackup').onclick=async()=>{if(busy||practice)return;root.TrainingTracker?.pause();status=13;setBusy(true);try{const blob=await exportBackup(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Ear-Trainer-Gallery-Backup.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);status=14;}catch(_){status=15;}finally{setBusy(false);}};root.addEventListener('pageshow',()=>{serial(async()=>{state=await readState();render();requestSync();}).catch(storageFail);});root.addEventListener('online',()=>requestSync(true));root.addEventListener('focus',()=>requestSync());document.addEventListener('visibilitychange',()=>{if(document.hidden)syncController?.abort();else requestSync();});root.addEventListener('pagehide',()=>syncController?.abort());setInterval(()=>requestSync(),SYNC_INTERVAL);requestSync(true);}
+async function setup(){try{await mutate(s=>reconcile(s,intervals()));loaded=true;render();}catch(_){storageFail();} $('galleryImport').onclick=()=>$('galleryFile').click();$('galleryFile').onchange=async e=>{const files=[...e.target.files];if(!files.length||practice||busy)return;root.TrainingTracker?.pause();status=8;setBusy(true);let n=0,d=0,failed=false;for(const file of files){try{const result=await importFile(file);n+=result.n;d+=result.d;}catch(_){failed=true;}}status=failed?(n||d?tr(9,{n,d})+' '+tr(10):10):tr(9,{n,d});e.target.value='';setBusy(false);if(!$('galleryCollectionPanel').hidden)showCollection();};$('galleryEnabled').onchange=e=>{const value=e.target.checked;root.TrainingTracker?.pause();serial(async()=>{await mutate(s=>{s.enabled=value;distribute(s);});render();if(value)requestSync(true);else syncController?.abort();}).catch(storageFail);};$('galleryCollection').onclick=()=>{root.TrainingTracker?.pause();if($('galleryCollectionPanel').hidden){collectionPage=0;showCollection();}else{$('galleryCollectionPanel').hidden=true;clearCollection();}};$('galleryPrev').onclick=()=>{collectionPage--;showCollection();};$('galleryNext').onclick=()=>{collectionPage++;showCollection();};$('galleryClose').onclick=()=>{const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}};$('galleryDetail').addEventListener('close',closeDetail);$('galleryBackup').onclick=async()=>{if(busy||practice)return;root.TrainingTracker?.pause();status=13;setBusy(true);try{const blob=await exportBackup(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Ear-Trainer-Gallery-Backup.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);status=14;}catch(_){status=15;}finally{setBusy(false);}};root.addEventListener('pageshow',()=>{serial(async()=>{await mutate(s=>reconcile(s,intervals()));render();requestSync();}).catch(storageFail);});root.addEventListener('online',()=>requestSync(true));root.addEventListener('focus',()=>requestSync());document.addEventListener('visibilitychange',()=>{if(document.hidden)syncController?.abort();else requestSync();});root.addEventListener('pagehide',()=>syncController?.abort());setInterval(()=>requestSync(),SYNC_INTERVAL);requestSync(true);}
 root.EarGallery={credit,render,setPractice,importFile,exportBackup,readState,syncRemote,get busy(){return busy;},get loaded(){return loaded;}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);else setup();
 })(window);

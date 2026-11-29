@@ -123,6 +123,12 @@
         render();
     }
     function allLocal() { return [...state.segments,...state.pending,...(active ? [active] : [])]; }
+    // Recover persisted local practice on gallery upgrade/import. Include the
+    // latest checkpoint and merge overlap in the gallery ledger, not cloud totals.
+    function galleryIntervals(){
+        let disk={};try{disk=JSON.parse(localStorage.getItem(STORAGE)||'{}')||{};}catch(_){}
+        return [...allLocal(),...(Array.isArray(disk.segments)?disk.segments:[]),...(Array.isArray(disk.pending)?disk.pending:[]),...(disk.checkpoint?[disk.checkpoint]:[])];
+    }
     function summary() {
         const date = jstDate();
         const localMs = todayMs(allLocal());
@@ -275,6 +281,6 @@
         setInterval(()=>{flush();poll();},15000);
         flush();poll();
     }
-    root.TrainingTracker={activity,pause,summary,jstDate,START_DATE,EXEMPT,GOAL,setLanguage};
+    root.TrainingTracker={activity,pause,summary,jstDate,START_DATE,EXEMPT,GOAL,setLanguage,galleryIntervals};
     if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);else setup();
 }(window));

@@ -10,7 +10,7 @@ for(const inst of ['piano','violin'])for(const known of [[5],[4,5],[0,1,2,3,4,5,
 }
 let recent=[],count=0,target=0,aba=0,abab=0;const pool=U.pitches('piano',[4,5]);
 for(let i=0;i<120000;i++){const p=U.drawAP(pool,[4,5],recent.at(-1),recent);if(p===recent.at(-2))count++;if([4,5].includes(p%12))target++;recent.push(p);if(recent.length>=4&&recent.at(-1)===recent.at(-3)&&recent.at(-2)===recent.at(-4))aba++;if(recent.length>=6&&recent.at(-1)===recent.at(-3)&&recent.at(-3)===recent.at(-5)&&recent.at(-2)===recent.at(-4)&&recent.at(-4)===recent.at(-6))abab++;if(recent.length>6)recent.shift();}
-assert(count/120000<.09);assert(aba/120000<.015);assert(abab/120000<.002);assert(Math.abs(target/120000-.60)<.015);
+assert(count/120000<.09);assert(aba/120000<.015);assert(abab/120000<.002);assert(Math.abs(target/120000-.705)<.02);
 console.log('E/F octaves 4/5: target share',target/120000,'same pitch 2 back',count/120000,'ABAB',aba/120000,'ABABAB',abab/120000);
 for(const [instrument,[lo,hi]] of Object.entries(U.limits))for(const direction of ['higher','lower','both']){
  for(const [min,max] of [[1,12],[5,7],[7,7],[1,null],[hi-lo,hi-lo]]){
@@ -21,3 +21,6 @@ assert.equal(U.gradeAP(67,9,null,[4,5]).correct,true);assert.equal(U.gradeAP(67,
 console.log('PASS unified model: playable range, weighted unlimited AP, no adjacent pitch name, E/F cycle suppression, RP ranges/directions, and intentional Other grading');
 
 assert(!U.rpPoolValid(U.rpGroups(21,108,87,87,"higher")));assert(U.rpPoolValid(U.rpGroups(21,108,5,7,"both")));
+
+// One learning note cannot occur on adjacent questions: its theoretical ceiling is 50%.
+let oneHistory=[],oneHits=0;for(let i=0;i<16000;i++){const q=U.drawAP(pool,[4],oneHistory.at(-1),oneHistory);assert(!oneHistory.length||q%12!==oneHistory.at(-1)%12);oneHits+=q%12===4;oneHistory.push(q);if(oneHistory.length>4)oneHistory.shift();}assert(oneHits/16000>.43&&oneHits/16000<.48);console.log('Single selected note target share',oneHits/16000);
