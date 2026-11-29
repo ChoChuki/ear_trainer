@@ -44,8 +44,8 @@
             <button id="audioReload" type="button" class="secondary" hidden>Reload audio</button>
             <div id="galleryStrip" class="gallery-strip">
                 <div id="galleryProgress" class="gallery-progress" hidden>
-                    <div class="gallery-thumb"><img id="galleryImage" alt="" draggable="false"><span id="galleryVeil"></span></div>
-                    <div class="gallery-progress-text"><strong id="galleryProgressTitle"></strong><span id="galleryProgressTime"></span><div class="gallery-track"><span id="galleryBar"></span></div></div>
+                    <div id="galleryPreview" class="gallery-thumb"><img id="galleryImage" alt="" draggable="false"><span id="galleryVeil"></span></div>
+                    <div class="gallery-progress-text"><strong id="galleryProgressTitle"></strong><span id="galleryProgressTime"></span><div id="galleryTrack" class="gallery-track"><span id="galleryBar"></span></div></div>
                 </div>
                 <span id="todayTraining" class="today-training"></span>
             </div>
@@ -95,6 +95,7 @@
                 <div class="gallery-toolbar">
                     <div class="gallery-filters">
                         <button type="button" class="secondary" id="galleryShowAll"></button>
+                        <button type="button" class="secondary" id="galleryShowWaiting"></button>
                         <button type="button" class="secondary" id="galleryShowFav"></button>
                     </div>
                     <button type="button" class="secondary" id="galleryClearWaiting"></button>

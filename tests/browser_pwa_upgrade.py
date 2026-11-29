@@ -40,10 +40,10 @@ with tempfile.TemporaryDirectory() as td:
         page.evaluate('navigator.serviceWorker.getRegistration().then(r=>r.update())')
         page.wait_for_function('navigator.serviceWorker.getRegistration().then(r=>!!r.waiting)',timeout=15000)
         page.locator('#updateButton').wait_for(state='visible',timeout=10000)
-        page.locator('#updateButton').click();page.wait_for_function("document.getElementById('appVersion').textContent==='3.1.4'&&EarGallery.loaded",timeout=15000)
+        page.locator('#updateButton').click();page.wait_for_function("document.getElementById('appVersion').textContent==='3.1.5'&&EarGallery.loaded",timeout=15000)
         after=page.evaluate('EarGallery.readState()');assert after['items']==before['items'] and after['bankMs']==before['bankMs'],(before,after)
-        assert any(k.endswith(':3.1.4') for k in page.evaluate('caches.keys()'));assert not any(k.endswith(':3.1.2') for k in page.evaluate('caches.keys()'))
-        print('PASS 3.1.2 -> 3.1.4 update via button, old cache removed, gallery data retained',flush=True)
+        assert any(k.endswith(':3.1.5') for k in page.evaluate('caches.keys()'));assert not any(k.endswith(':3.1.2') for k in page.evaluate('caches.keys()'))
+        print('PASS 3.1.2 -> 3.1.5 update via button, old cache removed, gallery data retained',flush=True)
         if page.locator('#galleryManage').get_attribute('open') is None: page.locator('#galleryManage summary').click()
         page.locator('#galleryCollection').click();page.locator('#galleryCollectionGrid button').first.click();page.locator('#galleryDetail').wait_for(state='visible')
         assert page.text_content('#galleryDeleteImage')=='Remove image'

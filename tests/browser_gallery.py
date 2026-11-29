@@ -32,7 +32,7 @@ with sync_playwright() as p:
   page.route('http://ear-trainer.test/**',route)
   page.goto('http://ear-trainer.test/'+ENTRY,wait_until='domcontentloaded')
  page.wait_for_function('ready&&EarGallery.loaded',timeout=20000)
- assert page.text_content('#appVersion')=='3.1.4'
+ assert page.text_content('#appVersion')=='3.1.5'
  assert page.locator('#todayTraining').is_visible();assert page.text_content('#todayTraining').endswith('00:00')
  page.locator('#galleryManage summary').tap();page.locator('#galleryFile').set_input_files(str(PACK));page.wait_for_function("!EarGallery.busy && document.getElementById('galleryNotice').textContent.includes('Added 10')",timeout=25000)
  state=lambda:page.evaluate('EarGallery.readState()')

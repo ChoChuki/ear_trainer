@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as td:
   b=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
   page=b.new_page(viewport={'width':390,'height':844});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.set_content(html,wait_until='domcontentloaded');page.wait_for_function('ready&&EarGallery.loaded',timeout=10000)
-  assert page.text_content('#appVersion')=='3.1.4'
+  assert page.text_content('#appVersion')=='3.1.5'
   page.locator('#galleryManage summary').click();page.locator('#galleryFile').set_input_files(str(pack));page.wait_for_function('!EarGallery.busy && EarGallery.readState().then(s=>s.items.length===3)',timeout=10000)
   page.evaluate('''async()=>{const t=Date.now()+1000;await EarGallery.credit(t,t+480000)}''')
   assert [x['ms'] for x in page.evaluate('EarGallery.readState()')['items']]==[360000,120000,0]
@@ -29,5 +29,5 @@ with tempfile.TemporaryDirectory() as td:
   page.locator('#galleryClearWaiting').click();page.wait_for_function('EarGallery.readState().then(s=>s.items.length===0&&s.bankMs===120000)')
   assert page.evaluate("__galleryDisk.get('images').size") == 0
   assert not errors,errors
-  print('PASS 3.1.4 gallery favorite/filter/backup/delete/clear queue; partial time retained; image blobs deleted',flush=True)
+  print('PASS 3.1.5 gallery favorite/filter/backup/delete/clear queue; partial time retained; image blobs deleted',flush=True)
   b.close()

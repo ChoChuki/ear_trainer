@@ -6,7 +6,7 @@ const DURATION=360000, MAX_ZIP=256*1024*1024, MAX_IMAGE=12*1024*1024, MAX_IMAGES
 const DB='ear-trainer-gallery-v1', $=id=>document.getElementById(id);
 const blank=()=>({items:[],enabled:true,lastEnd:0});
 let syncController=null, syncAgain=false, lastSync=0;
-let dbPromise, state=blank(), loaded=false, busy=false, practice=false, free=false, queue=Promise.resolve(), status='', shownId=null, shownURL=null, imageToken=0, hold=null, holdTimer=null, collectionURLs=[], collectionPage=0, collectionToken=0, collectionMode='all', detailURL=null, detailId=null;
+let dbPromise, state=blank(), loaded=false, busy=false, practice=false, free=false, practiceEpoch=0, queue=Promise.resolve(), status='', shownId=null, shownURL=null, imageToken=0, hold=null, holdTimer=null, holdUntil=0, collectionURLs=[], collectionPage=0, collectionToken=0, collectionMode='all', detailURL=null, detailId=null;
 const copy={
  en:['Gallery','Import images (ZIP)','Collection','Image rewards','Unlocked','Waiting','Image','All images unlocked','Importing…','Added {n} images; {d} already present.','Cannot import this ZIP (invalid, too large, or storage unavailable).','Gallery storage unavailable.','Export gallery backup','Exporting…','Backup exported.','Cannot export gallery backup.','No unlocked images yet.','Close','Previous','Next','New image unlocked','Local images and progress · no cloud sync','6 minutes per image · no score requirement','Favorites','All unlocked','Remove waiting images','Removed {n} waiting images.','Favorite','Unfavorite','Remove image','Image removed.','Delete all waiting images? Partial progress will be kept for future packs.','Delete this unlocked image? This does not refund training time.','No favorite images yet.','{f} favorites'],
  'zh-TW':['圖冊','匯入圖片（ZIP）','收藏','圖片獎勵','已解鎖','待解鎖','圖片','所有圖片已解鎖','正在匯入…','已新增 {n} 張；{d} 張已存在。','無法匯入 ZIP（格式錯誤、過大或儲存空間不足）。','圖冊儲存無法使用。','匯出圖冊備份','正在匯出…','已匯出備份。','無法匯出圖冊備份。','尚無已解鎖圖片。','關閉','上一頁','下一頁','新圖片已解鎖','圖片和進度僅存於本機，無雲端同步','每張 6 分鐘，與正確率無關','最愛','全部已解鎖','刪除待解鎖圖片','已刪除 {n} 張待解鎖圖片。','加入最愛','取消最愛','刪除圖片','已刪除圖片。','要刪除所有待解鎖圖片嗎？目前進度會保留給之後的圖包。','要刪除這張已解鎖圖片嗎？不會退還訓練時間。','尚無最愛圖片。','最愛 {f} 張'],
@@ -15,6 +15,14 @@ const copy={
  it:['Galleria','Importa immagini (ZIP)','Raccolta','Premi immagini','Sbloccate','In attesa','Immagine','Tutte le immagini sbloccate','Importazione…','{n} aggiunte; {d} già presenti.','ZIP non valido, troppo grande o memoria non disponibile.','Memoria della galleria non disponibile.','Esporta backup galleria','Esportazione…','Backup esportato.','Impossibile esportare il backup.','Nessuna immagine sbloccata.','Chiudi','Precedente','Successiva','Nuova immagine sbloccata','Immagini e progressi solo locali','6 minuti per immagine · nessun requisito di punteggio','Preferite','Tutte le sbloccate','Rimuovi immagini in attesa','Rimosse {n} immagini in attesa.','Aggiungi ai preferiti','Rimuovi dai preferiti','Rimuovi immagine','Immagine rimossa.','Rimuovere tutte le immagini in attesa? Il progresso parziale verrà conservato per futuri pacchetti.','Rimuovere questa immagine sbloccata? Il tempo di allenamento non verrà rimborsato.','Nessuna preferita.','{f} preferite'],
  el:['Συλλογή','Εισαγωγή εικόνων (ZIP)','Άλμπουμ','Ανταμοιβές εικόνων','Ξεκλειδωμένες','Σε αναμονή','Εικόνα','Όλες οι εικόνες ξεκλειδώθηκαν','Εισαγωγή…','Προστέθηκαν {n}, υπήρχαν {d}.','Μη έγκυρο ή πολύ μεγάλο ZIP, ή ανεπαρκής αποθήκευση.','Μη διαθέσιμη αποθήκευση συλλογής.','Εξαγωγή αντιγράφου συλλογής','Εξαγωγή…','Το αντίγραφο εξήχθη.','Αποτυχία εξαγωγής.','Δεν υπάρχουν ξεκλειδωμένες εικόνες.','Κλείσιμο','Προηγούμενη','Επόμενη','Νέα εικόνα ξεκλειδώθηκε','Εικόνες και πρόοδος μόνο τοπικά','6 λεπτά ανά εικόνα · χωρίς απαίτηση βαθμολογίας','Αγαπημένα','Όλες οι ξεκλειδωμένες','Αφαίρεση εικόνων σε αναμονή','Αφαιρέθηκαν {n} εικόνες σε αναμονή.','Αγαπημένο','Κατάργηση αγαπημένου','Αφαίρεση εικόνας','Η εικόνα αφαιρέθηκε.','Να αφαιρεθούν όλες οι εικόνες σε αναμονή; Η μερική πρόοδος θα διατηρηθεί για επόμενα πακέτα.','Να αφαιρεθεί αυτή η ξεκλειδωμένη εικόνα; Ο χρόνος εξάσκησης δεν επιστρέφεται.','Δεν υπάρχουν ακόμη αγαπημένα.','{f} αγαπημένα']
 };
+for(const [locale,strings] of Object.entries({
+ en:['No waiting images.','Import another image pack to keep unlocking.'],
+ 'zh-TW':['沒有待解鎖圖片。','匯入新圖包即可繼續解鎖。'],
+ ja:['未解放の画像はありません。','新しい画像パックを読み込むと続けられます。'],
+ de:['Keine wartenden Bilder.','Importiere ein weiteres Bildpaket, um weiter freizuschalten.'],
+ it:['Nessuna immagine in attesa.','Importa un altro pacchetto per continuare a sbloccare immagini.'],
+ el:['Δεν υπάρχουν εικόνες σε αναμονή.','Εισαγάγετε νέο πακέτο εικόνων για να συνεχίσετε.']
+}))copy[locale].push(...strings);
 const tr=(i,vars={})=>Object.entries(vars).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',String(v)),(copy[document.documentElement.lang]||copy.en)[i]);
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error('storage'));});
 function open(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{try{const r=indexedDB.open(DB,1);r.onupgradeneeded=()=>{r.result.createObjectStore('meta');r.result.createObjectStore('images');};r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>{db.close();dbPromise=null;};resolve(db);};r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('blocked'));}catch(e){reject(e);}});return dbPromise;}
@@ -27,7 +35,11 @@ const current=s=>s.items.find(x=>x.ms<DURATION)||null;
 const unlocked=s=>s.items.filter(x=>x.ms>=DURATION);
 const waitingItems=s=>s.items.filter(x=>x.ms<DURATION);
 // Durable unspent time. Keep it even when the queue is empty or rewards hidden.
-const spent=s=>s.items.reduce((n,x)=>n+Math.max(0,Math.min(DURATION,x.ms||0)),0);
+const deletedImages=s=>Array.isArray(s.deletedImages)?s.deletedImages:[];
+// Keep a small receipt after deleting the bytes. Completed pictures have already
+// consumed their time; cleared waiting pictures refund their partial time once.
+function rememberDeleted(s,id,ms){if(!Array.isArray(s.deletedImages))s.deletedImages=[];const old=s.deletedImages.find(x=>x.id===id);if(old)old.ms=Math.max(old.ms,ms);else s.deletedImages.push({id,ms});}
+const spent=s=>[...s.items,...deletedImages(s)].reduce((n,x)=>n+Math.max(0,Math.min(DURATION,x.ms||0)),0);
 function distribute(s){if(!s.enabled)return;let left=Math.max(0,s.bankMs||0);for(const item of s.items){if(left<=0)break;const add=Math.min(left,Math.max(0,DURATION-item.ms));item.ms+=add;left-=add;}s.bankMs=left;}
 function intervals(){return root.TrainingTracker?.galleryIntervals?.()||[];}
 function union(rows,after=0){let end=after,ms=0;for(const r of rows.filter(r=>Number.isFinite(r.start)&&Number.isFinite(r.end)&&r.end>r.start).sort((a,b)=>a.start-b.start)){ms+=Math.max(0,r.end-Math.max(r.start,end));end=Math.max(end,r.end);}return {ms,end};}
@@ -40,7 +52,26 @@ function reconcile(s,rows){
 }
 function allocate(s,start,end){if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return;const delta=Math.max(0,end-Math.max(start,s.lastEnd||0));s.lastEnd=Math.max(s.lastEnd||0,end);s.bankMs=Math.max(0,s.bankMs||0)+delta;distribute(s);}
 function storageFail(){status=11;render();}
-function credit(start,end){if(!loaded||end<=start)return Promise.resolve();return serial(async()=>{const before=current(state)?.id;await mutate(s=>{if(!Number.isFinite(s.bankMs))reconcile(s,intervals());allocate(s,start,end);});const completed=before&&state.items.find(x=>x.id===before)?.ms>=DURATION;if(completed){hold=before;clearTimeout(holdTimer);holdTimer=setTimeout(()=>{hold=null;render();},3000);}render();}).catch(storageFail);}
+function clearCompletion(){hold=null;holdUntil=0;clearTimeout(holdTimer);holdTimer=null;}
+function credit(start,end){
+ if(!loaded||end<=start)return Promise.resolve();
+ // A queued write from the previous round must never bring its celebration
+ // into a new round. The durable progress remains on each individual image.
+ const epoch=practiceEpoch, training=practice||free;
+ return serial(async()=>{
+  const completed=await mutate(s=>{
+   const before=current(s)?.id;
+   if(!Number.isFinite(s.bankMs))reconcile(s,intervals());
+   allocate(s,start,end);
+   return before&&s.items.find(x=>x.id===before)?.ms>=DURATION?before:null;
+  });
+  if(completed&&training&&epoch===practiceEpoch&&(practice||free)){
+   clearCompletion();hold=completed;holdUntil=Date.now()+3000;
+   holdTimer=setTimeout(()=>{clearCompletion();render();},3000);
+  }
+  render();
+ }).catch(storageFail);
+}
 const crcTable=Uint32Array.from({length:256},(_,i)=>{for(let j=0;j<8;j++)i=(i&1)?0xedb88320^(i>>>1):i>>>1;return i>>>0;});
 function crc(bytes){let c=0xffffffff;for(const b of bytes)c=crcTable[(c^b)&255]^(c>>>8);return (c^0xffffffff)>>>0;}
 function mime(bytes){if(bytes.length>4&&bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'image/jpeg';if(bytes.length>8&&[137,80,78,71,13,10,26,10].every((x,i)=>bytes[i]===x))return 'image/png';if(bytes.length>12&&String.fromCharCode(...bytes.slice(0,4))==='RIFF'&&String.fromCharCode(...bytes.slice(8,12))==='WEBP')return 'image/webp';throw Error('image format');}
@@ -71,9 +102,11 @@ async function normalizeImage(bytes,type){
 }
 async function parse(file){
  if(!file||file.size>MAX_ZIP)throw Error('archive size');const zip=await JSZip.loadAsync(await file.arrayBuffer());const entries=Object.values(zip.files);if(entries.length>MAX_IMAGES*3+10)throw Error('entry count');
- let list,backup=false,backupTotal=null;const mf=zip.file('manifest.json');
- if(mf){const m=JSON.parse(new TextDecoder().decode(await bytesOf(mf,256*1024)));backup=m.format==='ear-trainer-gallery-backup';if(m.version!==1||(!backup&&m.format!=='ear-trainer-gallery-pack')||!Array.isArray(m.images)||(!backup&&m.imageCount!==m.images.length))throw Error('manifest');
+ let list,backup=false,backupTotal=null,removed=[];const mf=zip.file('manifest.json');
+ if(mf){const m=JSON.parse(new TextDecoder().decode(await bytesOf(mf,256*1024)));backup=m.format==='ear-trainer-gallery-backup';if((backup?![1,2].includes(m.version):m.version!==1)||(!backup&&m.format!=='ear-trainer-gallery-pack')||!Array.isArray(m.images)||(!backup&&m.imageCount!==m.images.length))throw Error('manifest');
   list=m.images.map(x=>backup?{path:x.path,ms:x.ms,id:x.id,favorite:!!x.favorite}:{path:x,ms:0,id:m.originalIds?.[x],favorite:false});if(backup&&Number.isSafeInteger(m.totalCreditMs)&&m.totalCreditMs>=0)backupTotal=m.totalCreditMs;
+  if(backup&&m.version===2&&!Array.isArray(m.deletedImages))throw Error('deleted images');
+  if(backup&&m.deletedImages!==undefined){if(!Array.isArray(m.deletedImages))throw Error('deleted images');const byId=new Map();for(const r of m.deletedImages){if(!r||typeof r.id!=='string'||!/^img-[a-f0-9]{8}-[0-9]+$/.test(r.id)||!Number.isSafeInteger(r.ms)||r.ms<0||r.ms>DURATION)throw Error('deleted image');const old=byId.get(r.id);byId.set(r.id,{id:r.id,ms:Math.max(old?.ms||0,r.ms)});}removed=[...byId.values()];}
  }else list=entries.filter(x=>!x.dir&&/\.(jpe?g|png|webp)$/i.test(x.name)&&!x.name.startsWith('__MACOSX/')).map(x=>({path:x.name,ms:0}));
  if((!list.length&&!backup)||list.length>MAX_IMAGES||new Set(list.map(x=>x.path)).size!==list.length)throw Error('image count');let total=0;
  for(const x of list){if(typeof x.path!=='string'||!Number.isFinite(x.ms)||x.ms<0||x.ms>DURATION)throw Error('manifest entry');const e=zip.file(x.path);if(!e||e.dir||!Number.isFinite(e._data?.uncompressedSize)||e._data.uncompressedSize>MAX_IMAGE)throw Error('image size');total+=e._data.uncompressedSize;}if(total>MAX_ZIP)throw Error('expanded size');
@@ -81,11 +114,17 @@ async function parse(file){
   const id=typeof x.id==='string'&&/^img-[a-f0-9]{8}-[0-9]+$/.test(x.id)?x.id:originalId;
   // Backups contain previously normalized bytes; do not repeatedly re-encode.
   const blob=backup?new Blob([bytes],{type}):await normalizeImage(bytes,type);records.push({id,ms:Math.floor(x.ms),mime:blob.type,blob,favorite:!!x.favorite});
- }return {records:backup?records:shuffle(records),backupTotal};
+ }return {records:backup?records:shuffle(records),backupTotal,removed};
 }
-async function importFile(file,remotePackId=null,canCommit=null){const {records,backupTotal}=await parse(file);return serial(async()=>{const result=await mutate((s,images)=>{
- if(canCommit&&!canCommit())throw new DOMException('Import cancelled','AbortError');reconcile(s,intervals());const entitled=spent(s)+s.bankMs;let n=0,d=0;const map=new Map(s.items.map(x=>[x.id,x]));
- for(const r of records){const old=map.get(r.id);if(old){old.ms=Math.max(old.ms,r.ms);old.favorite=!!(old.favorite||r.favorite);d++;}else{const item={id:r.id,mime:r.mime,ms:r.ms,favorite:!!r.favorite};images.put(r.blob,r.id);s.items.push(item);map.set(r.id,item);n++;}}
+async function importFile(file,remotePackId=null,canCommit=null){const {records,backupTotal,removed}=await parse(file);return serial(async()=>{const result=await mutate((s,images)=>{
+ if(canCommit&&!canCommit())throw new DOMException('Import cancelled','AbortError');reconcile(s,intervals());const entitled=spent(s)+s.bankMs;let n=0,d=0;
+ for(const receipt of removed)rememberDeleted(s,receipt.id,receipt.ms);
+ const deleted=new Map(deletedImages(s).map(x=>[x.id,x]));
+ // Deletion is durable across ordinary packs and backup merges. If a backup
+ // deletes a locally completed picture, its consumed time must stay consumed.
+ s.items=s.items.filter(item=>{const receipt=deleted.get(item.id);if(!receipt)return true;if(item.ms>=DURATION)receipt.ms=Math.max(receipt.ms,DURATION);images.delete(item.id);return false;});
+ const map=new Map(s.items.map(x=>[x.id,x]));
+ for(const r of records){if(deleted.has(r.id)){d++;continue;}const old=map.get(r.id);if(old){old.ms=Math.max(old.ms,r.ms);old.favorite=!!(old.favorite||r.favorite);d++;}else{const item={id:r.id,mime:r.mime,ms:r.ms,favorite:!!r.favorite};images.put(r.blob,r.id);s.items.push(item);map.set(r.id,item);n++;}}
  // A backup is a cumulative entitlement, not an additional time award.
  // Reimporting an older backup must not replenish already spent credit.
  s.bankMs=Math.max(0,Math.max(entitled,backupTotal??0)-spent(s));distribute(s);
@@ -96,23 +135,99 @@ function text(id,value){const e=$(id);if(e&&e.textContent!==value)e.textContent=
 function releasePreview(){imageToken++;if(shownURL)URL.revokeObjectURL(shownURL);shownURL=null;shownId=null;$("galleryImage")?.removeAttribute("src");}
 async function showPreview(item){if(!item){releasePreview();return;}if(item.id===shownId)return;releasePreview();shownId=item.id;const token=imageToken;try{const blob=await readImage(item.id);if(token!==imageToken)return;if(!blob)throw Error('missing image');shownURL=URL.createObjectURL(blob);$('galleryImage').src=shownURL;}catch(_){if(token===imageToken){storageFail();}}}
 function favoriteCount(items=state.items){return items.reduce((n,x)=>n+(x.favorite?1:0),0);}
-function collectionItems(s=state){const items=unlocked(s);return collectionMode==='favorites'?items.filter(x=>x.favorite):items;}
-function updateCollectionControls(){const all=$('galleryShowAll'),fav=$('galleryShowFav'),clear=$('galleryClearWaiting');if(!all||!fav||!clear)return;all.classList.toggle('gallery-filter-active',collectionMode==='all');fav.classList.toggle('gallery-filter-active',collectionMode==='favorites');clear.disabled=!loaded||busy||!waitingItems(state).length;}
+function collectionItems(s=state){if(collectionMode==='waiting')return waitingItems(s);const items=unlocked(s);return collectionMode==='favorites'?items.filter(x=>x.favorite):items;}
+function updateCollectionControls(){
+ for(const [id,mode] of [['galleryShowAll','all'],['galleryShowFav','favorites'],['galleryShowWaiting','waiting']]){
+  const button=$(id);if(!button)continue;
+  button.classList.toggle('gallery-filter-active',collectionMode===mode);
+  button.setAttribute('aria-pressed',String(collectionMode===mode));
+ }
+ const clear=$('galleryClearWaiting');if(clear)clear.disabled=!loaded||busy||!waitingItems(state).length;
+}
 function collectionHint(){const u=unlocked(state).length,w=waitingItems(state).length,f=favoriteCount();const base=`${tr(4)} ${u} · ${tr(5)} ${w}`;return `${base}${f?` · ${tr(34,{f})}`:''}${state.bankMs?` · ${format(state.bankMs)} ${bankLabel()}`:''}`;}
-function render(){if(!$('galleryManage'))return;const done=unlocked(state).length, waiting=state.items.length-done;const visible=loaded&&state.enabled&&state.items.length>0&&(practice||free);$('galleryProgress').hidden=!visible;document.querySelector?.('.app-shell')?.classList.toggle('has-gallery',visible);$('galleryEnabled').checked=state.enabled;$('galleryEnabled').disabled=!loaded||busy;$('galleryImport').disabled=!loaded||busy;$('galleryBackup').disabled=!loaded||busy||!state.items.length&&!state.bankMs;$('galleryCollection').disabled=!loaded||busy;$('galleryManage').hidden=practice;
- for(const [id,i] of [['galleryTitle',0],['galleryImport',1],['galleryCollection',2],['galleryEnabledLabel',3],['galleryBackup',12],['galleryClose',17],['galleryPrev',18],['galleryNext',19],['galleryLocal',21],['galleryRule',22],['galleryShowFav',23],['galleryShowAll',24],['galleryClearWaiting',25]])text(id,tr(i));
- text('galleryCounts',`${tr(4)} ${done} · ${tr(5)} ${waiting}${state.bankMs?` · ${format(state.bankMs)} ${bankLabel()}`:''}`);text('galleryNotice',typeof status==='number'?tr(status):status);text('galleryCollectionHint',collectionHint());updateCollectionControls();
- if(!visible){if(shownId)releasePreview();return;}const item=(hold&&state.items.find(x=>x.id===hold))||current(state)||state.items.at(-1),p=Math.min(1,item.ms/DURATION);const index=state.items.indexOf(item)+1;showPreview(item);$('galleryImage').style.filter=p===1?'none':`blur(${24*Math.pow(1-p,1.2)}px)`;$('galleryVeil').style.opacity=String(1-p);$('galleryBar').style.width=(p*100)+'%';text('galleryProgressTitle',hold?tr(20):waiting?`${tr(6)} ${index}/${state.items.length}`:tr(7));text('galleryProgressTime',`${format(item.ms)} / 06:00 · ${p===1?'100':(p*100).toFixed(1)}%`);}
-function setPractice(active,isFree){if(practice!==active||free!==isFree){practice=active;free=isFree;if(active||isFree)syncController?.abort();if(active){$('galleryCollectionPanel').hidden=true;clearCollection();}render();if(!active&&!isFree)requestSync(true);}}
+function progressText(item){const p=Math.max(0,Math.min(1,item.ms/DURATION));return `${format(item.ms)} / 06:00 · ${p===1?'100':(p*100).toFixed(1)}%`;}
+function render(){
+ if(!$('galleryManage'))return;
+ const done=unlocked(state).length, waiting=state.items.length-done;
+ const visible=loaded&&state.enabled&&state.items.length>0&&(practice||free);
+ if(hold&&(!visible||Date.now()>=holdUntil))clearCompletion();
+ const completed=hold&&state.items.find(x=>x.id===hold&&x.ms>=DURATION);
+ const item=completed||current(state);
+ $('galleryProgress').hidden=!visible;
+ document.querySelector?.('.app-shell')?.classList.toggle('has-gallery',visible&&!!item);
+ $('galleryEnabled').checked=state.enabled;$('galleryEnabled').disabled=!loaded||busy;
+ $('galleryImport').disabled=!loaded||busy;$('galleryBackup').disabled=!loaded||busy||!state.items.length&&!state.bankMs&&!deletedImages(state).length;
+ $('galleryCollection').disabled=!loaded||busy;$('galleryManage').hidden=practice;
+ for(const [id,i] of [['galleryTitle',0],['galleryImport',1],['galleryCollection',2],['galleryEnabledLabel',3],['galleryBackup',12],['galleryClose',17],['galleryPrev',18],['galleryNext',19],['galleryLocal',21],['galleryRule',22],['galleryShowFav',23],['galleryShowAll',24],['galleryShowWaiting',5],['galleryClearWaiting',25]])text(id,tr(i));
+ text('galleryCounts',`${tr(4)} ${done} · ${tr(5)} ${waiting}${state.bankMs?` · ${format(state.bankMs)} ${bankLabel()}`:''}`);
+ text('galleryNotice',typeof status==='number'?tr(status):status);text('galleryCollectionHint',collectionHint());updateCollectionControls();
+ $('galleryPreview').hidden=!visible||!item;$('galleryTrack').hidden=!visible||!item;
+ if(!visible){if(shownId)releasePreview();return;}
+ // An exhausted queue has no current picture or current percentage. Never
+ // reuse a collection image as a supposedly new picture at 100%.
+ if(!item){
+  releasePreview();$('galleryBar').style.width='0%';
+  text('galleryProgressTitle',tr(7));
+  text('galleryProgressTime',state.bankMs?`${format(state.bankMs)} ${bankLabel()}`:tr(36));
+  return;
+ }
+ const p=Math.max(0,Math.min(1,item.ms/DURATION)), index=state.items.indexOf(item)+1;
+ showPreview(item);$('galleryImage').style.filter=p===1?'none':`blur(${24*Math.pow(1-p,1.2)}px)`;
+ $('galleryVeil').style.opacity=String(1-p);$('galleryBar').style.width=(p*100)+'%';
+ text('galleryProgressTitle',completed?tr(20):`${tr(6)} ${index}/${state.items.length}`);
+ text('galleryProgressTime',progressText(item));
+}
+function setPractice(active,isFree){
+ if(practice===active&&free===isFree)return;
+ practiceEpoch++;clearCompletion();practice=active;free=isFree;
+ if(active||isFree)syncController?.abort();
+ if(active){
+  $('galleryCollectionPanel').hidden=true;clearCollection();
+  const dialog=$('galleryDetail');
+  if(dialog.open&&typeof dialog.close==='function')dialog.close();
+  else{dialog.removeAttribute('open');closeDetail();}
+ }
+ render();if(!active&&!isFree)requestSync(true);
+}
 function clearCollection(){collectionToken++;for(const url of collectionURLs)URL.revokeObjectURL(url);collectionURLs=[];$('galleryCollectionGrid').replaceChildren();}
-async function showCollection(mode=collectionMode){collectionMode=mode;clearCollection();const token=collectionToken;const items=collectionItems(),max=Math.max(0,Math.ceil(items.length/12)-1);collectionPage=Math.min(max,Math.max(0,collectionPage));$('galleryCollectionPanel').hidden=false;const grid=$('galleryCollectionGrid');$('galleryPrev').disabled=collectionPage===0;$('galleryNext').disabled=collectionPage>=max;updateCollectionControls();text('galleryPage',items.length?`${collectionPage+1}/${max+1}`:(collectionMode==='favorites'?tr(33):tr(16)));for(const item of items.slice(collectionPage*12,collectionPage*12+12)){try{const blob=await readImage(item.id);if(token!==collectionToken)return;if(!blob)continue;const url=URL.createObjectURL(blob);collectionURLs.push(url);const b=document.createElement('button'),img=document.createElement('img'),index=document.createElement('span');b.type='button';b.className='gallery-tile';img.src=url;img.alt=`${tr(6)} ${state.items.indexOf(item)+1}`;index.className='gallery-tile-index';index.textContent=String(state.items.indexOf(item)+1);b.append(img,index);if(item.favorite){const badge=document.createElement('span');badge.className='gallery-tile-badge';badge.textContent='★';b.append(badge);}b.onclick=()=>openDetail(item.id);grid.append(b);}catch(_){storageFail();}}}
+async function showCollection(mode=collectionMode){
+ collectionMode=mode;clearCollection();const token=collectionToken;
+ const items=collectionItems(),max=Math.max(0,Math.ceil(items.length/12)-1);
+ collectionPage=Math.min(max,Math.max(0,collectionPage));$('galleryCollectionPanel').hidden=false;
+ const grid=$('galleryCollectionGrid');$('galleryPrev').disabled=collectionPage===0;$('galleryNext').disabled=collectionPage>=max;
+ updateCollectionControls();text('galleryCollectionHint',collectionHint());
+ text('galleryPage',items.length?`${collectionPage+1}/${max+1}`:(collectionMode==='waiting'?tr(35):collectionMode==='favorites'?tr(33):tr(16)));
+ for(const item of items.slice(collectionPage*12,collectionPage*12+12)){
+  try{
+   if(token!==collectionToken)return;
+   const b=document.createElement('button'),index=document.createElement('span'),progress=document.createElement('span');
+   const number=state.items.indexOf(item)+1,done=item.ms>=DURATION;
+   b.type='button';b.className='gallery-tile';b.dataset.imageId=item.id;b.dataset.progressMs=String(item.ms);
+   b.setAttribute('aria-label',`${tr(6)} ${number} · ${progressText(item)}`);
+   index.className='gallery-tile-index';index.textContent=String(number);
+   progress.className='gallery-tile-progress';progress.textContent=progressText(item);
+   if(done){
+    const blob=await readImage(item.id);if(token!==collectionToken)return;if(!blob)continue;
+    const url=URL.createObjectURL(blob),img=document.createElement('img');collectionURLs.push(url);
+    img.src=url;img.alt=`${tr(6)} ${number}`;b.append(img);b.onclick=()=>openDetail(item.id);
+   }else{
+    // Waiting images expose only their own saved progress, never the artwork.
+    b.className+=' gallery-tile-waiting';b.disabled=true;
+    const label=document.createElement('span');label.className='gallery-tile-waiting-label';label.textContent=tr(5);b.append(label);
+   }
+   b.append(index,progress);
+   if(item.favorite){const badge=document.createElement('span');badge.className='gallery-tile-badge';badge.textContent='★';b.append(badge);}
+   grid.append(b);
+  }catch(_){storageFail();}
+ }
+}
 function refreshDetailMeta(){const item=state.items.find(x=>x.id===detailId);if(!item)return;const fav=$('galleryFavoriteToggle'),del=$('galleryDeleteImage');if(fav)fav.textContent=tr(item.favorite?28:27);if(del)del.textContent=tr(29);}
 async function openDetail(id){const item=state.items.find(x=>x.id===id);if(practice||!item||item.ms<DURATION)return;try{const blob=await readImage(item.id);if(!blob||practice)return;detailId=id;if(detailURL)URL.revokeObjectURL(detailURL);detailURL=URL.createObjectURL(blob);$('galleryDetailImage').src=detailURL;refreshDetailMeta();const dialog=$('galleryDetail');if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');}catch(_){storageFail();}}
 function closeDetail(){detailId=null;if(detailURL)URL.revokeObjectURL(detailURL);detailURL=null;$('galleryDetailImage').removeAttribute('src');}
 async function toggleFavorite(){if(!detailId||busy)return;await serial(async()=>{await mutate(s=>{const item=s.items.find(x=>x.id===detailId);if(item)item.favorite=!item.favorite;});render();refreshDetailMeta();if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);}).catch(storageFail);}
-async function removeUnlockedImage(){if(!detailId||busy||!confirm(tr(32)))return;await serial(async()=>{await mutate((s,images)=>{const i=s.items.findIndex(x=>x.id===detailId&&x.ms>=DURATION);if(i<0)return 0;images.delete(detailId);s.items.splice(i,1);if(hold===detailId)hold=null;return 1;});status=30;render();const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);}).catch(storageFail);}
-async function clearWaitingQueue(){if(busy||!waitingItems(state).length||!confirm(tr(31)))return;await serial(async()=>{const removed=await mutate((s,images)=>{let n=0,refund=0;const keep=[];for(const item of s.items){if(item.ms>=DURATION)keep.push(item);else{refund+=Math.max(0,Math.min(DURATION,item.ms||0));images.delete(item.id);n++;}}s.items=keep;s.bankMs=Math.max(0,s.bankMs||0)+refund;return n;});status=tr(26,{n:removed});render();if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);}).catch(storageFail);}
-async function exportBackup(){const s=await readState();if(s.items.length>MAX_IMAGES)throw Error('backup size');const zip=new JSZip(),list=[];let size=0;for(let i=0;i<s.items.length;i++){const item=s.items[i],blob=await readImage(item.id);if(!blob)throw Error('missing');size+=blob.size;if(size>MAX_ZIP-1024*1024)throw Error('backup size');const path=`images/${String(i+1).padStart(3,'0')}.${item.mime==='image/jpeg'?'jpg':item.mime==='image/png'?'png':'webp'}`;zip.file(path,await blob.arrayBuffer());list.push({path,id:item.id,ms:item.ms,favorite:!!item.favorite});}zip.file('manifest.json',JSON.stringify({format:'ear-trainer-gallery-backup',version:1,secondsPerImage:360,totalCreditMs:spent(s)+(s.bankMs||0),images:list}));return new Blob([await zip.generateAsync({type:'uint8array',compression:'STORE'})],{type:'application/zip'});}
+async function removeUnlockedImage(){const id=detailId;if(!id||busy||!confirm(tr(32)))return;await serial(async()=>{await mutate((s,images)=>{const i=s.items.findIndex(x=>x.id===id&&x.ms>=DURATION);if(i<0)return 0;rememberDeleted(s,id,DURATION);images.delete(id);s.items.splice(i,1);if(hold===id)hold=null;return 1;});status=30;render();const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);}).catch(storageFail);}
+async function clearWaitingQueue(){if(busy||!waitingItems(state).length||!confirm(tr(31)))return;await serial(async()=>{const removed=await mutate((s,images)=>{let n=0,refund=0;const keep=[];for(const item of s.items){if(item.ms>=DURATION)keep.push(item);else{refund+=Math.max(0,Math.min(DURATION,item.ms||0));rememberDeleted(s,item.id,0);images.delete(item.id);n++;}}s.items=keep;s.bankMs=Math.max(0,s.bankMs||0)+refund;return n;});status=tr(26,{n:removed});render();if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);}).catch(storageFail);}
+async function exportBackup(){const s=await readState();if(s.items.length>MAX_IMAGES)throw Error('backup size');const zip=new JSZip(),list=[];let size=0;for(let i=0;i<s.items.length;i++){const item=s.items[i],blob=await readImage(item.id);if(!blob)throw Error('missing');size+=blob.size;if(size>MAX_ZIP-1024*1024)throw Error('backup size');const path=`images/${String(i+1).padStart(3,'0')}.${item.mime==='image/jpeg'?'jpg':item.mime==='image/png'?'png':'webp'}`;zip.file(path,await blob.arrayBuffer());list.push({path,id:item.id,ms:item.ms,favorite:!!item.favorite});}const metadata=JSON.stringify({format:'ear-trainer-gallery-backup',version:2,secondsPerImage:360,totalCreditMs:spent(s)+(s.bankMs||0),deletedImages:deletedImages(s).map(x=>({id:x.id,ms:x.ms})),images:list});if(new TextEncoder().encode(metadata).byteLength>256*1024)throw Error('backup metadata size');zip.file('manifest.json',metadata);return new Blob([await zip.generateAsync({type:'uint8array',compression:'STORE'})],{type:'application/zip'});}
 function setBusy(v){busy=v;render();root.dispatchEvent(new Event('gallery-busy'));}
 
 const SYNC_INTERVAL=300000;
@@ -207,7 +322,7 @@ async function syncRemote(){
  finally{clearTimeout(timeout);syncController=null;const again=syncAgain;syncAgain=false;if(again)requestSync(true);}
  return added;
 }
-async function setup(){try{await mutate(s=>reconcile(s,intervals()));loaded=true;render();}catch(_){storageFail();} $('galleryImport').onclick=()=>$('galleryFile').click();$('galleryFile').onchange=async e=>{const files=[...e.target.files];if(!files.length||practice||busy)return;root.TrainingTracker?.pause();status=8;setBusy(true);let n=0,d=0,failed=false;for(const file of files){try{const result=await importFile(file);n+=result.n;d+=result.d;}catch(_){failed=true;}}status=failed?(n||d?tr(9,{n,d})+' '+tr(10):10):tr(9,{n,d});e.target.value='';setBusy(false);if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);};$('galleryEnabled').onchange=e=>{const value=e.target.checked;root.TrainingTracker?.pause();serial(async()=>{await mutate(s=>{s.enabled=value;distribute(s);});render();if(value)requestSync(true);else syncController?.abort();}).catch(storageFail);};$('galleryCollection').onclick=()=>{root.TrainingTracker?.pause();if($('galleryCollectionPanel').hidden){collectionPage=0;showCollection(collectionMode);}else{$('galleryCollectionPanel').hidden=true;clearCollection();}};$('galleryShowAll').onclick=()=>{collectionPage=0;showCollection('all');};$('galleryShowFav').onclick=()=>{collectionPage=0;showCollection('favorites');};$('galleryClearWaiting').onclick=()=>{root.TrainingTracker?.pause();clearWaitingQueue();};$('galleryPrev').onclick=()=>{collectionPage--;showCollection(collectionMode);};$('galleryNext').onclick=()=>{collectionPage++;showCollection(collectionMode);};$('galleryFavoriteToggle').onclick=()=>{root.TrainingTracker?.pause();toggleFavorite();};$('galleryDeleteImage').onclick=()=>{root.TrainingTracker?.pause();removeUnlockedImage();};$('galleryClose').onclick=()=>{const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}};$('galleryDetail').addEventListener('close',closeDetail);$('galleryBackup').onclick=async()=>{if(busy||practice)return;root.TrainingTracker?.pause();status=13;setBusy(true);try{const blob=await exportBackup(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Ear-Trainer-Gallery-Backup.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);status=14;}catch(_){status=15;}finally{setBusy(false);}};root.addEventListener('pageshow',()=>{serial(async()=>{await mutate(s=>reconcile(s,intervals()));render();requestSync();}).catch(storageFail);});root.addEventListener('online',()=>requestSync(true));root.addEventListener('focus',()=>requestSync());document.addEventListener('visibilitychange',()=>{if(document.hidden)syncController?.abort();else requestSync();});root.addEventListener('pagehide',()=>syncController?.abort());setInterval(()=>requestSync(),SYNC_INTERVAL);requestSync(true);}
+async function setup(){$('galleryManage').addEventListener('toggle',()=>{if($('galleryManage').open)root.TrainingTracker?.pause();});try{await mutate(s=>reconcile(s,intervals()));loaded=true;render();}catch(_){storageFail();} $('galleryImport').onclick=()=>$('galleryFile').click();$('galleryFile').onchange=async e=>{const files=[...e.target.files];if(!files.length||practice||busy)return;root.TrainingTracker?.pause();status=8;setBusy(true);let n=0,d=0,failed=false;for(const file of files){try{const result=await importFile(file);n+=result.n;d+=result.d;}catch(_){failed=true;}}status=failed?(n||d?tr(9,{n,d})+' '+tr(10):10):tr(9,{n,d});e.target.value='';setBusy(false);if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);};$('galleryEnabled').onchange=e=>{const value=e.target.checked;root.TrainingTracker?.pause();serial(async()=>{await mutate(s=>{s.enabled=value;distribute(s);});render();if(value)requestSync(true);else syncController?.abort();}).catch(storageFail);};$('galleryCollection').onclick=()=>{root.TrainingTracker?.pause();if($('galleryCollectionPanel').hidden){collectionPage=0;showCollection(collectionMode);}else{$('galleryCollectionPanel').hidden=true;clearCollection();}};$('galleryShowAll').onclick=()=>{collectionPage=0;showCollection('all');};$('galleryShowFav').onclick=()=>{collectionPage=0;showCollection('favorites');};$('galleryShowWaiting').onclick=()=>{collectionPage=0;showCollection('waiting');};$('galleryClearWaiting').onclick=()=>{root.TrainingTracker?.pause();clearWaitingQueue();};$('galleryPrev').onclick=()=>{collectionPage--;showCollection(collectionMode);};$('galleryNext').onclick=()=>{collectionPage++;showCollection(collectionMode);};$('galleryFavoriteToggle').onclick=()=>{root.TrainingTracker?.pause();toggleFavorite();};$('galleryDeleteImage').onclick=()=>{root.TrainingTracker?.pause();removeUnlockedImage();};$('galleryClose').onclick=()=>{const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}};$('galleryDetail').addEventListener('close',closeDetail);$('galleryBackup').onclick=async()=>{if(busy||practice)return;root.TrainingTracker?.pause();status=13;setBusy(true);try{const blob=await exportBackup(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Ear-Trainer-Gallery-Backup.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);status=14;}catch(_){status=15;}finally{setBusy(false);}};root.addEventListener('pageshow',()=>{serial(async()=>{await mutate(s=>reconcile(s,intervals()));render();requestSync();}).catch(storageFail);});root.addEventListener('online',()=>requestSync(true));root.addEventListener('focus',()=>requestSync());document.addEventListener('visibilitychange',()=>{if(document.hidden)syncController?.abort();else requestSync();});root.addEventListener('pagehide',()=>syncController?.abort());setInterval(()=>requestSync(),SYNC_INTERVAL);requestSync(true);}
 root.EarGallery={credit,render,setPractice,importFile,exportBackup,readState,syncRemote,get busy(){return busy;},get loaded(){return loaded;}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);else setup();
 })(window);

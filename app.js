@@ -1,4 +1,4 @@
-const APP_VERSION = "3.1.4";
+const APP_VERSION = "3.1.5";
 const pageOptions = new URLSearchParams(location.search);
 const instrumentMode = pageOptions.get("instrument") === "piano" ? "piano" : "violin";
 if (instrumentMode === "piano") {

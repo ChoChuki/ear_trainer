@@ -30,13 +30,15 @@ async function until(predicate, message, timeout = 10000) {
 }
 
 class Element extends EventTarget {
-  constructor() {
+  constructor(tagName = 'div') {
     super();
+    this.tagName = tagName.toUpperCase();
     this.hidden = false;
     this.disabled = false;
     this.checked = false;
     this.textContent = '';
     this.style = {};
+    this.dataset = {};
     this.classList = { toggle() {} };
     this.children = [];
     this.attrs = new Map();
@@ -60,7 +62,7 @@ function fixture(entry, files, initialFeed, persisted, opts={}) {
   Object.assign(document, {
     readyState: 'complete', hidden: false,
     documentElement: { lang: 'en', dataset: entry.startsWith('single-file/') ? { single: '1' } : {} },
-    getElementById: element, createElement: () => new Element(), body: new Element()
+    getElementById: element, createElement: tagName => new Element(tagName), body: new Element()
   });
   const events = new EventTarget(), timers = new Set(), intervals = new Set();
   const f = { files, manifest: initialFeed, requests: [], manifestStatus: 200,
@@ -117,7 +119,7 @@ function fixture(entry, files, initialFeed, persisted, opts={}) {
   });
   context.window = context;
   vm.runInContext(IDB_SOURCE, context, { filename: 'gallery-memory-idb.js' });
-  vm.runInContext(SOURCE, context, { filename: 'gallery.js' });
+  vm.runInContext(opts.source || SOURCE, context, { filename: 'gallery.js' });
   return {
     context, f, document, element,
     state: () => context.EarGallery.readState(),
@@ -304,7 +306,7 @@ async function githubDiscovery(files,packs){
  }finally{h.dispose();}
 }
 
-(async () => {
+if (require.main === module) (async () => {
   const original = fs.readFileSync(PACK), zip = await JSZip.loadAsync(original);
   const imageName = Object.keys(zip.files).find(name => /\.(jpe?g|png|webp)$/i.test(name));
   assert(imageName, 'pack must contain an image');
@@ -322,3 +324,5 @@ async function githubDiscovery(files,packs){
   await githubDiscovery(files,packs);
 
 })().catch(error => { console.error(error); process.exitCode = 1; });
+
+module.exports = { fixture, until, feed, packEntry, JSZip };
