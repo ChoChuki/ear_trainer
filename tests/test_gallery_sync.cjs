@@ -37,6 +37,7 @@ class Element extends EventTarget {
     this.checked = false;
     this.textContent = '';
     this.style = {};
+    this.classList = { toggle() {} };
     this.children = [];
     this.attrs = new Map();
   }

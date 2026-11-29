@@ -47,7 +47,7 @@ with sync_playwright() as p:
         return page.evaluate('Object.fromEntries(Object.keys(localStorage).map(k=>[k,localStorage.getItem(k)]))')
     def expect(sound,instrument):
         page.wait_for_function('ready',timeout=20000)
-        assert page.locator('#appVersion').text_content()=='3.1.2'
+        assert page.locator('#appVersion').text_content()=='3.1.4'
         assert page.locator('#instrumentSelect').input_value()==instrument
         assert page.locator('#soundSelect').input_value()==sound
         assert page.evaluate('cfg.timbre')==sound
