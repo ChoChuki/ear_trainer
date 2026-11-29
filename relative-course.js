@@ -182,8 +182,8 @@
   async function hydrate(id,state) {
     const [trials,sessions]=await Promise.all([
       APPitchScience.allRows(id,'trials','rp'),APPitchScience.allRows(id,'sessions','rp')]);
-    const merge=(a,b)=>[...new Map(a.concat(b).map((r,i)=>[r.id||`legacy-${i}`,r])).values()];
-    state.records=merge(state.records,trials);state.sessions=merge(state.sessions,sessions);
+    const merge=(a,b,kind)=>APPitchScience.mergeRows(a.map((r,i)=>({...r,id:r.id||`${id}-legacy-rp-${kind}-${i}`})).concat(b),kind==='trial'?'trials':'sessions');
+    state.records=merge(state.records,trials,'trial');state.sessions=merge(state.sessions,sessions,'session');
     return state;
   }
   function save(id,state) {

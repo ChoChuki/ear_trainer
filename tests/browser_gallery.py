@@ -3,6 +3,7 @@ import sys, json, zipfile, re
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
+VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (ROOT/"app.js").read_text()).group(1)
 PACK=Path(sys.argv[1]) if len(sys.argv)>1 else ROOT.parent/'Ear_Trainer_Gallery_Pack_001.zip'
 ENTRY=sys.argv[2] if len(sys.argv)>2 else 'index.html'
 MEMORY="--memory" in sys.argv
@@ -32,7 +33,7 @@ with sync_playwright() as p:
   page.route('http://ear-trainer.test/**',route)
   page.goto('http://ear-trainer.test/'+ENTRY,wait_until='domcontentloaded')
  page.wait_for_function('ready&&EarGallery.loaded',timeout=20000)
- assert page.text_content('#appVersion')=='3.1.5'
+ assert page.text_content('#appVersion')==VERSION
  assert page.locator('#todayTraining').is_visible();assert page.text_content('#todayTraining').endswith('00:00')
  page.locator('#galleryManage summary').tap();page.locator('#galleryFile').set_input_files(str(PACK));page.wait_for_function("!EarGallery.busy && document.getElementById('galleryNotice').textContent.includes('Added 10')",timeout=25000)
  state=lambda:page.evaluate('EarGallery.readState()')

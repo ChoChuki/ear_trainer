@@ -74,7 +74,7 @@ function fixture(entry, files, initialFeed, persisted, opts={}) {
     assert.equal(url.origin + url.pathname.slice(0, url.pathname.lastIndexOf('/') + 1), base + 'gallery/');
     assert.equal(options.cache, 'no-store');
     assert.equal(options.credentials, 'same-origin');
-    const name = url.pathname.split('/').at(-1);
+    const name = decodeURIComponent(url.pathname.split('/').at(-1));
     f.requests.push(name);
     if (options.signal?.aborted) throw abortError();
     if (name === 'manifest.json') return new Response(JSON.stringify(f.manifest), { status: f.manifestStatus });

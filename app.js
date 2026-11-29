@@ -1,4 +1,4 @@
-const APP_VERSION = "3.1.5";
+const APP_VERSION = "3.1.6";
 const pageOptions = new URLSearchParams(location.search);
 const instrumentMode = pageOptions.get("instrument") === "piano" ? "piano" : "violin";
 if (instrumentMode === "piano") {
@@ -320,13 +320,13 @@ const pendingVoices = new Map();
 function playFreeVoice(midi, timbre) {
     releaseVoice(midi);
     const envelope = player.queueWaveTable(audioContext, masterGain, selectedPreset(timbre), 0, midi, 8, 0.76);
-    if (envelope) activeVoices.set(midi, envelope);
+    if (envelope) activeVoices.set(midi, {envelope, source:envelope.audioBufferSourceNode});
 }
 
 function releaseVoice(midi) {
     const voice = activeVoices.get(midi);
     if (!voice) return;
-    voice.cancel();
+    if (voice.envelope.audioBufferSourceNode===voice.source && voice.envelope.pitch===midi) voice.envelope.cancel();
     activeVoices.delete(midi);
 }
 
@@ -558,16 +558,16 @@ function pickAP(kind,value,now=performance.now()){if(phase!=='answer'||session?.
  for(const b of $('apNameKeys').children)b.classList.toggle('picked',Number(b.dataset.pc)===pickName);
  for(const b of $('apOctaveKeys').children)b.classList.toggle('picked',Number(b.dataset.octave)===pickOctave);
 }
-function saveRow(namespace,store,row){const copy={...row},key=journalPrefix+namespace+':'+instrumentMode+':'+store+':'+row.id,raw=JSON.stringify(copy);
+function saveRow(namespace,store,row){const copy={...row},site=instrumentMode,key=journalPrefix+namespace+':'+site+':'+store+':'+row.id,raw=JSON.stringify(copy);
  try{localStorage.setItem(key,raw);}catch(_){}
- writeQueue=writeQueue.then(async()=>{if(await S.putRows(instrumentMode,store,[copy],namespace)!==false&&get(key)===raw)localStorage.removeItem(key);}).catch(TrainingCore.storageError);
+ writeQueue=writeQueue.then(async()=>{if(await S.putRows(site,store,[copy],namespace)!==false&&get(key)===raw)localStorage.removeItem(key);}).catch(TrainingCore.storageError);
 }
 async function recoverJournals(){
  for(const namespace of ['ap','iv'])for(const site of ['piano','violin']){
-  const prefixes=[journalPrefix+namespace+':'+site+':', (namespace==='ap'?'ap-focus':'interval-focus')+'-pending-'+site+':','iv-focus-pending-'+site+':'];
+  const prefixes=[journalPrefix+namespace+':'+site+':', (namespace==='ap'?'ap-focus':'interval-focus')+'-pending-'+site+':',...(namespace==='iv'?['iv-focus-pending-'+site+':']:[])];
   let keys=[];try{keys=Object.keys(localStorage);}catch(_){}
   for(const key of keys){const prefix=prefixes.find(p=>key.startsWith(p));if(!prefix)continue;const store=key.slice(prefix.length).split(':')[0],raw=get(key),row=read(key);if(!['trials','sessions'].includes(store)||!row||typeof row.id!=='string')continue;
-   const rows=await S.allRows(site,store,namespace),old=rows.find(r=>r.id===row.id);if(!old||(!['answered','timeout','relative'].includes(old.result)&&!old.completed&&(row.submittedAt||row.finished||row.playedAt||0)>=(old.submittedAt||old.finished||old.playedAt||0))){if(await S.putRows(site,store,[row],namespace)===false)continue;}try{if(get(key)===raw)localStorage.removeItem(key);}catch(_){}
+   const rows=await S.allRows(site,store,namespace),old=rows.find(r=>r.id===row.id);if(!(store==='trials'&&S.isFinalTrial(old))&&S.preferRow(old,row,store)===row){if(await S.putRows(site,store,[row],namespace)===false)continue;}try{if(get(key)===raw)localStorage.removeItem(key);}catch(_){}
   }
  }
 }
@@ -626,10 +626,10 @@ function paintFeedback(row,a){
  }else {markReference();markPitch(row.target,'correct');if(row.guessMidi!==null&&row.guessMidi!==undefined&&!row.correct)markPitch(row.guessMidi,'wrong');$('intervalAnswers').querySelector(`[data-interval="${row.size}"]`)?.classList.add('correct');if(Number.isInteger(row.guess)&&!row.correct)$('intervalAnswers').querySelector(`[data-interval="${row.guess}"]`)?.classList.add('wrong');}
 }
 function submit(guess,octave=null,selectedMidi=null,now=performance.now()){if(!testActive||phase!=='answer'||!trial)return;const row=trial,a=session;const late=guess==='timeout'||(deadline!==null&&now>deadline),relative=guess==='relative';
- row.result=late?'timeout':relative?'relative':'answered';row.guess=late||relative?null:guess;row.guessOctave=late?null:octave;row.guessMidi=selectedMidi;row.partialName=late?pickName:null;row.nameRtMs=a.mode==='single'&&Number.isFinite(pickNameAt)?Math.max(0,Math.round(pickNameAt-onset)):a.mode==='single'&&!late?Math.max(0,Math.round(now-onset)):null;
+ row.result=late?'timeout':relative?'relative':'answered';row.guess=late||relative?null:guess;row.guessOctave=late?null:octave;row.guessMidi=selectedMidi;row.partialName=late?pickName:null;row.nameRtMs=a.mode==='single'&&!late&&!relative?Math.max(0,Math.round((guess===pickName&&Number.isFinite(pickNameAt)?pickNameAt:now)-onset)):null;
  if(!late&&!relative){if(a.mode==='single')Object.assign(row,U.gradeAP(row.target,guess,octave,a.known));else row.correct=selectedMidi!==null?selectedMidi===row.target:guess===row.size;}
  if(!late){const rt=Math.max(0,Math.round(now-onset));if(row.replayed)row.assistedRtMs=rt;else row.rtMs=rt;}
- row.submittedAt=Date.now();cancelAudio();phase='done';a.total++;if(row.correct)a.correct++;a.rows.push({...row});saveRow(a.mode==='single'?'ap':'iv','trials',row);saveSession();TrainingTracker.activity('answer');
+ row.submittedAt=Date.now();cancelAudio();phase='done';a.total++;if(row.correct)a.correct++;a.rows.push({...row});saveRow(a.mode==='single'?'ap':'iv','trials',row);saveSession();if(!late)TrainingTracker.activity('answer');
  // A miss (including a wrong octave or timeout) requires explicit Next.
  // Blind tests pause after every answer, so the pause cannot reveal correctness.
  a.reviewPaused=a.blind||!row.correct||row.octaveCorrect===false;
@@ -646,6 +646,7 @@ function submit(guess,octave=null,selectedMidi=null,now=performance.now()){if(!t
     const end=APFocusModel.outputClock(audioContext,(voice.when??at+.8)+PLAY_DURATION);
     nextDelay=Math.max(2000,end.when-performance.now()+250);
    }else if(a.mode==='interval'){queueInstrumentNote(row.timbre,row.reference,at,.55);queueInstrumentNote(row.timbre,row.target,at+.7,.6);}else queueInstrumentNote(row.timbre,row.target,at,.7);
+   if(late)TrainingTracker.activity('question');
   }catch(_){}}
  }
  render();if(a.auto&&!a.reviewPaused){const token=generation;nextTimer=setTimeout(()=>{if(canContinue(token)&&phase==='done'&&!a.reviewPaused)newQuestion();},nextDelay);}
@@ -659,18 +660,18 @@ function stop(interrupted=false){if(!testActive)return;cancelAudio();releaseAllK
 function percent(n,d){return d?`${n}/${d} (${Math.round(100*n/d)}%)`:'—';}
 function line(parent,text){const p=document.createElement('p');p.textContent=text;parent.append(p);}
 function scoreLines(parent,rows,isAP){const attempts=rows.filter(r=>['answered','timeout','relative','assisted'].includes(r.result));if(!attempts.length){line(parent,tr('noHistory'));return;}
- const unassisted=attempts.filter(r=>!r.replayed);const hits=unassisted.filter(r=>r.correct);line(parent,`${tr('firstTry')}: ${percent(hits.length,unassisted.length)} · ${tr('assisted')}: ${attempts.length-unassisted.length}`);
- if(isAP){const set=r=>Array.isArray(r.learned)?r.learned:r.known;const pitch=r=>r.pitch??r.target;const usable=attempts.filter(r=>Array.isArray(set(r))&&Number.isInteger(pitch(r)));const targets=usable.filter(r=>set(r).includes(pitch(r)%12));const outside=usable.filter(r=>!set(r).includes(pitch(r)%12));line(parent,`${tr('hits')}: ${percent(targets.filter(r=>r.correct&&!r.replayed).length,targets.filter(r=>!r.replayed).length)}`);const byPc=U.range(0,11).map(pc=>{const group=targets.filter(r=>pitch(r)%12===pc);return group.length?`${U.names[pc]} ${percent(group.filter(r=>r.correct&&!r.replayed).length,group.filter(r=>!r.replayed).length)}`:null;}).filter(Boolean);if(byPc.length)line(parent,byPc.join(' · '));line(parent,`${tr('alarms')}: ${percent(outside.filter(r=>!r.replayed&&set(r).includes(r.guess)).length,outside.filter(r=>!r.replayed).length)}`);const placed=usable.filter(r=>r.octaveCorrect!==null&&r.octaveCorrect!==undefined&&r.correct&&!r.replayed);line(parent,`${tr('octaveScore')}: ${percent(placed.filter(r=>r.octaveCorrect).length,placed.length)}`);const rested=usable.filter(r=>r.eligibleCold);line(parent,`${tr('rested')}: ${percent(rested.filter(r=>r.correct&&!r.replayed).length,rested.length)}`);}
+ const unassisted=attempts.filter(r=>!r.replayed);const hits=unassisted.filter(r=>r.correct);line(parent,`${tr('firstTry')}: ${percent(hits.length,attempts.length)} · ${tr('assisted')}: ${attempts.length-unassisted.length}`);
+ if(isAP){const set=r=>Array.isArray(r.learned)?r.learned:r.known;const pitch=r=>r.pitch??r.target;const usable=attempts.filter(r=>Array.isArray(set(r))&&Number.isInteger(pitch(r)));const targets=usable.filter(r=>set(r).includes(pitch(r)%12));const outside=usable.filter(r=>!set(r).includes(pitch(r)%12));line(parent,`${tr('hits')}: ${percent(targets.filter(r=>r.correct&&!r.replayed).length,targets.length)}`);const byPc=U.range(0,11).map(pc=>{const group=targets.filter(r=>pitch(r)%12===pc);return group.length?`${U.names[pc]} ${percent(group.filter(r=>r.correct&&!r.replayed).length,group.length)}`:null;}).filter(Boolean);if(byPc.length)line(parent,byPc.join(' · '));line(parent,`${tr('alarms')}: ${percent(outside.filter(r=>!r.replayed&&set(r).includes(r.guess)).length,outside.filter(r=>!r.replayed).length)}`);const placed=usable.filter(r=>r.octaveCorrect!==null&&r.octaveCorrect!==undefined&&r.correct&&!r.replayed);line(parent,`${tr('octaveScore')}: ${percent(placed.filter(r=>r.octaveCorrect).length,placed.length)}`);const rested=usable.filter(r=>r.eligibleCold);line(parent,`${tr('rested')}: ${percent(rested.filter(r=>r.correct&&!r.replayed).length,rested.length)}`);}
  const median=S.median(hits.map(r=>r.nameRtMs??r.rtMs).filter(Number.isFinite));if(Number.isFinite(median))line(parent,`${tr('latency')}: ${(median/1000).toFixed(2)} s`);
 }
-function showSummary(a){$('sessionSummary').hidden=false;const body=$('summaryBody');body.replaceChildren();scoreLines(body,a.rows,a.mode==='single');$('reviewDetails').hidden=!a.rows.length;$('reviewDetails').open=false;$('reviewList').replaceChildren(...a.rows.slice(-200).map(r=>{const li=document.createElement('li');const guessed=a.mode==='single'?(Number.isInteger(r.guess)?U.names[r.guess]+(r.guessOctave??''):r.guess==='out'?tr('other'):r.guess==='unsure'?tr('unsure'):'—'):(r.guess??'—');li.textContent=feedbackText(r,a)+' · '+guessed;return li;}));}
+function showSummary(a){$('sessionSummary').hidden=false;const body=$('summaryBody');body.replaceChildren();scoreLines(body,a.rows,a.mode==='single');$('reviewDetails').hidden=!a.rows.length;$('reviewDetails').open=false;$('reviewList').replaceChildren(...a.rows.map(r=>{const li=document.createElement('li');const guessed=r.result==='relative'?tr('relative'):r.result==='timeout'?tr('timeout'):a.mode==='single'?(Number.isInteger(r.guess)?U.names[r.guess]+(r.guessOctave??''):r.guess==='out'?tr('other'):r.guess==='unsure'?tr('unsure'):'—'):(Number.isInteger(r.guessMidi)?`${label(r.reference)} → ${label(r.guessMidi)} (${r.guess})`:(r.guess??'—'));li.textContent=feedbackText(r,a)+' · '+guessed;return li;}));}
 async function refreshHistory(){const token=++historyGeneration;await writeQueue;const [ap,iv,rp]=await Promise.all([S.allRows(instrumentMode,'trials'),S.allRows(instrumentMode,'trials','iv'),RelativePitchCourse.history(instrumentMode)]);if(token!==historyGeneration)return;const box=$('historyBody');box.replaceChildren();line(box,tr('historyNote'));const heading=document.createElement('strong');heading.textContent=tr('one');box.append(heading);scoreLines(box,ap,true);const h=document.createElement('strong');h.textContent=tr('two');box.append(h);scoreLines(box,iv,false);if(rp.records.length)line(box,tr('legacyRP')+': '+rp.records.length);}
 async function exportHistory(){await writeQueue;const data={format:'ear-trainer-unified',version:1,created:Date.now(),data:{}};for(const site of ['piano','violin'])for(const ns of ['ap','iv','rp']){if(ns==='rp'){const rp=await RelativePitchCourse.history(site);data.data[site+':'+ns]={trials:rp.records.map((r,i)=>({...r,id:r.id??site+'-legacy-rp-trial-'+i})),sessions:rp.sessions.map((r,i)=>({...r,id:r.id??site+'-legacy-rp-session-'+i}))};}else data.data[site+':'+ns]={trials:await S.allRows(site,'trials',ns),sessions:await S.allRows(site,'sessions',ns)};}const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='Ear-Trainer-'+S.day()+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
 async function importHistory(file){if(!file||testActive||importBusy)return;importBusy=true;validate();try{if(file.size>64*1024*1024)throw Error();const data=JSON.parse(await file.text());let groups;
  if(data.format==='ear-trainer-unified'&&data.version===1&&data.data&&typeof data.data==='object')groups=data.data;else if(['focused-ap','focused-interval'].includes(data.format)&&data.version===1&&['piano','violin'].includes(data.site))groups={[data.site+':'+(data.format==='focused-ap'?'ap':'iv')]:data};else throw Error();
  // Validate shape before writing; never overwrite an existing final record.
  for(const [key,g] of Object.entries(groups)){if(!/^(piano|violin):(ap|iv|rp)$/.test(key)||!g||!['trials','sessions'].every(store=>Array.isArray(g[store])&&g[store].every(r=>r&&typeof r==='object'&&typeof r.id==='string'&&r.id.length<250)))throw Error();}
- for(const [key,g] of Object.entries(groups)){const [site,ns]=key.split(':');for(const store of ['trials','sessions']){const existing=new Map((await S.allRows(site,store,ns)).map(r=>[r.id,r]));const rows=g[store].filter(r=>{const old=existing.get(r.id);return !old||(store==='trials'&&!['answered','relative','timeout'].includes(old.result)&&['answered','relative','timeout'].includes(r.result))||(store==='sessions'&&!old.completed&&Number(r.attempted)>Number(old.attempted));});if(rows.length&&await S.putRows(site,store,rows,ns)===false)throw Error();}}
+ for(const [key,g] of Object.entries(groups)){const [site,ns]=key.split(':');for(const store of ['trials','sessions']){const existing=new Map((await S.allRows(site,store,ns)).map(r=>[r.id,r]));const rows=g[store].filter(r=>{const old=existing.get(r.id);return !(store==='trials'&&S.isFinalTrial(old))&&S.preferRow(old,r,store)===r;});if(rows.length&&await S.putRows(site,store,rows,ns)===false)throw Error();}}
  $('historyNotice').textContent=tr('backupOk');refreshHistory();}catch(_){$('historyNotice').textContent=tr('backupBad');}finally{importBusy=false;validate();$('importFile').value='';}}
 function changeMode(next){if(testActive||window.EarGallery?.busy||!['single','interval','free'].includes(next)){$('modeSelect').value=mode;return;}TrainingTracker.pause();releaseAllKeys();cancelAudio();if(next==='interval'&&mode!=='interval'){rpLo=low;rpHi=high;}$('sessionSummary').hidden=true;summarySession=null;mode=next;renderSettings();}
 function setup(){

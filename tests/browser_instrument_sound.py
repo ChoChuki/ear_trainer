@@ -11,6 +11,7 @@ from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (ROOT/"app.js").read_text()).group(1)
 ENTRY = sys.argv[1] if len(sys.argv)>1 else 'index.html'
 html=(ROOT/ENTRY).read_text(encoding='utf-8')
 if ENTRY=='index.html':
@@ -47,7 +48,7 @@ with sync_playwright() as p:
         return page.evaluate('Object.fromEntries(Object.keys(localStorage).map(k=>[k,localStorage.getItem(k)]))')
     def expect(sound,instrument):
         page.wait_for_function('ready',timeout=20000)
-        assert page.locator('#appVersion').text_content()=='3.1.4'
+        assert page.locator('#appVersion').text_content()==VERSION
         assert page.locator('#instrumentSelect').input_value()==instrument
         assert page.locator('#soundSelect').input_value()==sound
         assert page.evaluate('cfg.timbre')==sound

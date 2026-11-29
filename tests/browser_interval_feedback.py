@@ -6,6 +6,7 @@ import re, sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
+VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (ROOT/"app.js").read_text()).group(1)
 entry=sys.argv[1] if len(sys.argv)>1 else 'index.html'
 instrument=sys.argv[2] if len(sys.argv)>2 else 'piano'
 size=320 if instrument=='piano' else 390
@@ -26,7 +27,7 @@ with sync_playwright() as p:
     page=browser.new_page(viewport={'width':size,'height':height},is_mobile=True,has_touch=True,service_workers='block')
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.set_content(html,wait_until='domcontentloaded');page.wait_for_function('ready',timeout=20000)
-    assert page.text_content('#appVersion')=='3.1.4'
+    assert page.text_content('#appVersion')==VERSION
     page.locator('#modeSelect').select_option('interval')
     page.locator('#displaySelect').select_option('instrument')
     page.locator('#answerLimitSelect').fill('5');page.locator('#answerLimitSelect').press('Tab')

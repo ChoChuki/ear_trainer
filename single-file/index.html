@@ -3264,32 +3264,53 @@ const PIANO_TRANSLATIONS = {
     }
     async function writeRows(id,store,rows,namespace) {
         const key=rowKey(id,store,namespace),recent=pageRows.get(key)||new Map();
-        for(const row of rows)recent.set(row.id,row);
+        for(const row of rows)recent.set(row.id,preferRow(recent.get(row.id),row,store));
         pageRows.set(key,recent);
         const fallback=()=>{
-            const saved=new Map(fallbackRows(id,store,namespace).concat(rows).map(r=>[r.id,r]));
-            return TrainingCore.write(`${namespace}-fallback-${id}-${store}`,[...saved.values()]);
+            const saved=mergeRows(fallbackRows(id,store,namespace).concat(rows),store);
+            return TrainingCore.write(`${namespace}-fallback-${id}-${store}`,saved);
         };
         const db=await dbFor(id,namespace);
         if (!db) return fallback();
         return new Promise(resolve=>{
             try {
                 const tx=db.transaction(store,'readwrite');
-                for (const row of rows) tx.objectStore(store).put(row);
+                for (const row of rows) {
+                    const target=tx.objectStore(store), read=target.get(row.id);
+                    read.onsuccess=()=>target.put(preferRow(read.result,row,store));
+                }
                 tx.oncomplete=()=>{db.close();resolve(true);};
                 tx.onabort=()=>{db.close();resolve(fallback());};
             } catch (_) {db.close();resolve(fallback());}
         });
     }
+    const isFinalTrial = r => !!r && (['answered','timeout','relative','assisted'].includes(r.result) || r.correct === true);
+    function preferRow(old, row, store) {
+        if (!old) return row;
+        if (store === 'trials') {
+            if (isFinalTrial(old) !== isFinalTrial(row)) return isFinalTrial(row) ? row : old;
+        } else {
+            const count = r => Number(r.attempted ?? r.total ?? r.count ?? 0);
+            if (count(old) !== count(row)) return count(row) > count(old) ? row : old;
+            if (!!old.completed !== !!row.completed) return row.completed ? row : old;
+        }
+        const stamp = r => Number(r.submittedAt ?? r.finished ?? r.playedAt ?? r.time ?? 0) || 0;
+        return stamp(row) >= stamp(old) ? row : old;
+    }
+    function mergeRows(rows, store) {
+        const map = new Map();
+        for (const row of rows) map.set(row.id, preferRow(map.get(row.id), row, store));
+        return [...map.values()];
+    }
     async function allRows(id,store,namespace = "ap") {
         const recent=[...(pageRows.get(rowKey(id,store,namespace))||new Map()).values()];
-        const fallback=[...new Map(fallbackRows(id,store,namespace).concat(recent).map(r=>[r.id,r])).values()], db=await dbFor(id,namespace);
+        const fallback=mergeRows(fallbackRows(id,store,namespace).concat(recent),store), db=await dbFor(id,namespace);
         if (!db) return fallback;
         return new Promise(resolve=>{
             try {
                 const tx=db.transaction(store,'readonly');
                 const request=tx.objectStore(store).getAll();
-                request.onsuccess=()=>resolve([...new Map(fallback.concat(request.result||[],recent).map(r=>[r.id,r])).values()]);
+                request.onsuccess=()=>resolve(mergeRows((request.result||[]).concat(fallback,recent),store));
                 request.onerror=()=>resolve(fallback);
                 tx.oncomplete=()=>db.close();
             } catch (_) {db.close();resolve(fallback);}
@@ -3310,7 +3331,7 @@ const PIANO_TRANSLATIONS = {
             meanError: chroma.length ? chroma.reduce((sum, r) => sum + chromaDistance(r.target % 12, r.guess), 0) / chroma.length : null};
     }
     root.APPitchScience = {ORDER, day, learned, makeSequence, effectiveRange, octaveBases, chromaDistance, loadCourse, saveCourse,
-        practiceToday, lastPracticeAt, markPractice, markLabel, lastLabelAt, clearLabel, rested, restMs, putRows, flushWrites, allRows, median, metrics};
+        practiceToday, lastPracticeAt, markPractice, markLabel, lastLabelAt, clearLabel, rested, restMs, putRows, flushWrites, allRows, isFinalTrial, preferRow, mergeRows, median, metrics};
 }(window));
 
 </script>
@@ -3374,8 +3395,11 @@ const PIANO_TRANSLATIONS = {
     const save = () => {
         try {
             const disk=JSON.parse(localStorage.getItem(STORAGE)||'{}');
-            state.segments=mergeSegments([...(disk.segments||[]),...state.segments]);
-            const done=new Map(state.segments.map(row=>[row.id,row.end]));
+            const cutoff = Date.now() - 100*86400000;
+            const merged=mergeSegments([...(disk.segments||[]),...state.segments]);
+            const done=new Map(merged.map(row=>[row.id,row.end]));
+            // The initial gallery migration must see the available old history.
+            state.segments=root.EarGallery&&!root.EarGallery.loaded?merged:merged.filter(row=>row.end>=cutoff);
             state.pending=mergeSegments([...(disk.pending||[]),...state.pending]).filter(row=>!done.has(row.id)||done.get(row.id)<row.end);
             localStorage.setItem(STORAGE,JSON.stringify({...state,checkpoint:active ? {...active} : null}));
         } catch (_) {TrainingCore.storageError();}
@@ -3540,9 +3564,7 @@ const PIANO_TRANSLATIONS = {
         const i = state.segments.findIndex((s) => s.id === row.id);
         if (i < 0) state.segments.push({...row}); else state.segments[i].end = Math.max(state.segments[i].end,row.end);
         state.pending = state.pending.filter((s) => s.id !== row.id);
-        // Retain a bounded 90-day local history; remote is authoritative when enabled.
-        const cutoff = Date.now() - 100*86400000;
-        state.segments = state.segments.filter((s) => s.end >= cutoff);
+        // Retain a bounded 100-day uploaded history; remote is authoritative when enabled.
         save();
     }
     async function flush() {
@@ -3564,15 +3586,16 @@ const PIANO_TRANSLATIONS = {
         if (!state.endpoint || !keyPattern.test(state.key) || pollBusy) return;
         pollBusy = true;
         try {
-            const date = jstDate();
-            const response = await fetch(state.endpoint+'/v1/summary?date='+date,
-                {headers:{'X-Training-Key':state.key},cache:'no-store'});
+            const date = jstDate(), endpoint=state.endpoint, key=state.key;
+            const response = await fetch(endpoint+'/v1/summary?date='+date,
+                {headers:{'X-Training-Key':key},cache:'no-store'});
             if (!response.ok) throw new Error('not synced');
             const payload = await response.json();
+            if(endpoint!==state.endpoint||key!==state.key)return;
             state.remote = {date,ms:payload.today_ms || 0,
                 overdue_minutes:payload.historical_overdue_minutes || 0,history:payload.history || []};
             save();
-        } catch (_) {state.remote = null;}
+        } catch (_) { /* Keep the last successful same-day summary during a temporary failure. */ }
         finally {pollBusy=false; render();}
     }
     function setup() {
@@ -4042,8 +4065,8 @@ const PIANO_TRANSLATIONS = {
   async function hydrate(id,state) {
     const [trials,sessions]=await Promise.all([
       APPitchScience.allRows(id,'trials','rp'),APPitchScience.allRows(id,'sessions','rp')]);
-    const merge=(a,b)=>[...new Map(a.concat(b).map((r,i)=>[r.id||`legacy-${i}`,r])).values()];
-    state.records=merge(state.records,trials);state.sessions=merge(state.sessions,sessions);
+    const merge=(a,b,kind)=>APPitchScience.mergeRows(a.map((r,i)=>({...r,id:r.id||`${id}-legacy-rp-${kind}-${i}`})).concat(b),kind==='trial'?'trials':'sessions');
+    state.records=merge(state.records,trials,'trial');state.sessions=merge(state.sessions,sessions,'session');
     return state;
   }
   function save(id,state) {
@@ -4150,7 +4173,7 @@ const UNIFIED_COPY={
  otherHint:['Other means any note outside the selected learning notes. No need to identify its name or octave.','其他音：不屬於所選學習音名的任何音，無須辨認音名或八度。','学習外：選択した学習音名以外の音。音名やオクターブの特定は不要です。','Anderer Ton: jeder Ton außerhalb der gewählten Lerntöne. Tonname und Oktave sind nicht nötig.','Altra nota: qualsiasi nota fuori da quelle selezionate. Non occorre identificarne nome o ottava.','Άλλη νότα: κάθε νότα εκτός των επιλεγμένων. Δεν χρειάζεται όνομα ή οκτάβα.'],
  otherUnavailable:['All playable note names are in the learning set.','所有可出題的音名均屬於學習音集。','出題可能な音名はすべて学習対象です。','Alle spielbaren Tonnamen sind Lerntöne.','Tutte le note disponibili sono nel gruppo di apprendimento.','Όλες οι διαθέσιμες νότες είναι στο σύνολο εκμάθησης.'],
  apBoardAnswer:['Select the note or Other','選擇對應音或其他音','音を選択、または学習外','Ton wählen oder Anderer Ton','Scegli la nota o Altra nota','Επίλεξε τη νότα ή Άλλη νότα'],
- firstTry:['First-listen accuracy','首次聽音正確率','初回聴取正答率','Treffer beim ersten Hören','Accuratezza al primo ascolto','Ακρίβεια πρώτης ακρόασης'],legacyRP:['Earlier RP course records (retained)','舊相對音感課程記錄（已保留）','旧相対音感コースの記録（保持）','Frühere RP-Kursdaten (erhalten)','Dati RP precedenti (conservati)','Παλαιότερα δεδομένα RP (διατηρούνται)'],
+ firstTry:['First-listen accuracy (all attempts)','首次聽音正確率（全部作答）','初回聴取正答率（全問）','Treffer beim ersten Hören (alle Versuche)','Accuratezza al primo ascolto (tutti i tentativi)','Ακρίβεια πρώτης ακρόασης (όλες οι προσπάθειες)'],legacyRP:['Earlier RP course records (retained)','舊相對音感課程記錄（已保留）','旧相対音感コースの記録（保持）','Frühere RP-Kursdaten (erhalten)','Dati RP precedenti (conservati)','Παλαιότερα δεδομένα RP (διατηρούνται)'],
  mode:['Mode','模式','モード','Modus','Modalità','Λειτουργία'],
  one:['One Note','單音','単音','Ein Ton','Una nota','Μία νότα'],two:['Two Notes','雙音','二音','Zwei Töne','Due note','Δύο νότες'],free:['Free Play','自由演奏','自由演奏','Freies Spiel','Suona liberamente','Ελεύθερο παίξιμο'],
  answerWith:['Answer with','作答方式','回答方法','Antwort mit','Rispondi con','Απάντηση με'],buttons:['Buttons','按鈕','ボタン','Tasten','Pulsanti','Κουμπιά'],instrument:['Instrument','樂器','楽器','Instrument','Strumento','Όργανο'],
@@ -4189,7 +4212,7 @@ const DURATION=360000, MAX_ZIP=256*1024*1024, MAX_IMAGE=12*1024*1024, MAX_IMAGES
 const DB='ear-trainer-gallery-v1', $=id=>document.getElementById(id);
 const blank=()=>({items:[],enabled:true,lastEnd:0});
 let syncController=null, syncAgain=false, lastSync=0;
-let dbPromise, state=blank(), loaded=false, busy=false, practice=false, free=false, practiceEpoch=0, queue=Promise.resolve(), status='', shownId=null, shownURL=null, imageToken=0, hold=null, holdTimer=null, holdUntil=0, collectionURLs=[], collectionPage=0, collectionToken=0, collectionMode='all', detailURL=null, detailId=null;
+let dbPromise, state=blank(), loaded=false, busy=false, practice=false, free=false, practiceEpoch=0, queue=Promise.resolve(), status='', shownId=null, shownURL=null, imageToken=0, hold=null, holdTimer=null, holdUntil=0, collectionURLs=[], collectionPage=0, collectionToken=0, collectionMode='all', collectionSignature=null, detailURL=null, detailId=null;
 const copy={
  en:['Gallery','Import images (ZIP)','Collection','Image rewards','Unlocked','Waiting','Image','All images unlocked','Importing…','Added {n} images; {d} already present.','Cannot import this ZIP (invalid, too large, or storage unavailable).','Gallery storage unavailable.','Export gallery backup','Exporting…','Backup exported.','Cannot export gallery backup.','No unlocked images yet.','Close','Previous','Next','New image unlocked','Local images and progress · no cloud sync','6 minutes per image · no score requirement','Favorites','All unlocked','Remove waiting images','Removed {n} waiting images.','Favorite','Unfavorite','Remove image','Image removed.','Delete all waiting images? Partial progress will be kept for future packs.','Delete this unlocked image? This does not refund training time.','No favorite images yet.','{f} favorites'],
  'zh-TW':['圖冊','匯入圖片（ZIP）','收藏','圖片獎勵','已解鎖','待解鎖','圖片','所有圖片已解鎖','正在匯入…','已新增 {n} 張；{d} 張已存在。','無法匯入 ZIP（格式錯誤、過大或儲存空間不足）。','圖冊儲存無法使用。','匯出圖冊備份','正在匯出…','已匯出備份。','無法匯出圖冊備份。','尚無已解鎖圖片。','關閉','上一頁','下一頁','新圖片已解鎖','圖片和進度僅存於本機，無雲端同步','每張 6 分鐘，與正確率無關','最愛','全部已解鎖','刪除待解鎖圖片','已刪除 {n} 張待解鎖圖片。','加入最愛','取消最愛','刪除圖片','已刪除圖片。','要刪除所有待解鎖圖片嗎？目前進度會保留給之後的圖包。','要刪除這張已解鎖圖片嗎？不會退還訓練時間。','尚無最愛圖片。','最愛 {f} 張'],
@@ -4206,6 +4229,8 @@ for(const [locale,strings] of Object.entries({
  it:['Nessuna immagine in attesa.','Importa un altro pacchetto per continuare a sbloccare immagini.'],
  el:['Δεν υπάρχουν εικόνες σε αναμονή.','Εισαγάγετε νέο πακέτο εικόνων για να συνεχίσετε.']
 }))copy[locale].push(...strings);
+const conflictCopy={en:'Backup not merged: image progress conflicts with time already spent here. Existing images and time are unchanged.', 'zh-TW':'未合併備份：圖片進度與本機已使用的時間衝突。原有圖片與時間未改變。',ja:'バックアップの解放進捗が使用済み時間と競合しています。既存の画像と時間は変更されていません。',de:'Sicherung nicht zusammengeführt: Konflikt mit bereits verbrauchter Zeit. Lokale Daten bleiben unverändert.',it:'Backup non unito: il progresso è in conflitto con il tempo già usato. Dati locali invariati.',el:'Το αντίγραφο δεν συγχωνεύτηκε: σύγκρουση με ήδη χρησιμοποιημένο χρόνο. Τα τοπικά δεδομένα δεν άλλαξαν.'};
+const conflictMessage=()=>conflictCopy[document.documentElement.lang]||conflictCopy.en;
 const tr=(i,vars={})=>Object.entries(vars).reduce((s,[k,v])=>s.replaceAll('{'+k+'}',String(v)),(copy[document.documentElement.lang]||copy.en)[i]);
 const request=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||Error('storage'));});
 function open(){if(!dbPromise)dbPromise=new Promise((resolve,reject)=>{try{const r=indexedDB.open(DB,1);r.onupgradeneeded=()=>{r.result.createObjectStore('meta');r.result.createObjectStore('images');};r.onsuccess=()=>{const db=r.result;db.onversionchange=()=>{db.close();dbPromise=null;};resolve(db);};r.onerror=()=>reject(r.error);r.onblocked=()=>reject(Error('blocked'));}catch(e){reject(e);}});return dbPromise;}
@@ -4225,15 +4250,36 @@ function rememberDeleted(s,id,ms){if(!Array.isArray(s.deletedImages))s.deletedIm
 const spent=s=>[...s.items,...deletedImages(s)].reduce((n,x)=>n+Math.max(0,Math.min(DURATION,x.ms||0)),0);
 function distribute(s){if(!s.enabled)return;let left=Math.max(0,s.bankMs||0);for(const item of s.items){if(left<=0)break;const add=Math.min(left,Math.max(0,DURATION-item.ms));item.ms+=add;left-=add;}s.bankMs=left;}
 function intervals(){return root.TrainingTracker?.galleryIntervals?.()||[];}
-function union(rows,after=0){let end=after,ms=0;for(const r of rows.filter(r=>Number.isFinite(r.start)&&Number.isFinite(r.end)&&r.end>r.start).sort((a,b)=>a.start-b.start)){ms+=Math.max(0,r.end-Math.max(r.start,end));end=Math.max(end,r.end);}return {ms,end};}
+// Persist credited interval union; late and overlapping reports are safe.
+function mergeIntervals(rows,floor=0){
+ const merged=[];
+ for(const r of rows.filter(r=>Number.isFinite(r.start)&&Number.isFinite(r.end)&&r.end>Math.max(r.start,floor)).map(r=>({start:Math.max(r.start,floor),end:r.end})).sort((a,b)=>a.start-b.start||a.end-b.end)){
+  const last=merged.at(-1);if(last&&r.start<=last.end)last.end=Math.max(last.end,r.end);else merged.push(r);
+ }
+ return merged;
+}
+const intervalMs=rows=>rows.reduce((n,r)=>n+r.end-r.start,0);
+function recordIntervals(s,rows){
+ const old=s.creditedIntervals||[],next=mergeIntervals(old.concat(rows),s.creditFloor||0);
+ s.bankMs=Math.max(0,s.bankMs||0)+intervalMs(next)-intervalMs(old);
+ s.creditedIntervals=next;s.lastEnd=Math.max(s.lastEnd||0,next.at(-1)?.end||0);
+}
 function reconcile(s,rows){
- // First upgrade: recover the available local training history, less the
- // time already represented by existing unlocked/partial images.
- if(!Number.isFinite(s.bankMs)){const all=union(rows);s.bankMs=Math.max(0,all.ms-spent(s));s.lastEnd=Math.max(s.lastEnd||0,all.end);}
- else{const added=union(rows,s.lastEnd||0);s.bankMs+=added.ms;s.lastEnd=added.end;}
+ if(!Number.isFinite(s.bankMs)){
+  const all=mergeIntervals(rows);s.bankMs=Math.max(0,intervalMs(all)-spent(s));
+  s.creditFloor=0;s.creditedIntervals=all;s.lastEnd=Math.max(s.lastEnd||0,all.at(-1)?.end||0);
+ }else{
+  // Old releases retained only the watermark; keep already awarded time.
+  if(!Array.isArray(s.creditedIntervals)){s.creditFloor=Math.max(0,s.lastEnd||0);s.creditedIntervals=[];}
+  recordIntervals(s,rows);
+ }
  distribute(s);
 }
-function allocate(s,start,end){if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return;const delta=Math.max(0,end-Math.max(start,s.lastEnd||0));s.lastEnd=Math.max(s.lastEnd||0,end);s.bankMs=Math.max(0,s.bankMs||0)+delta;distribute(s);}
+function allocate(s,start,end){
+ if(!Number.isFinite(start)||!Number.isFinite(end)||end<=start)return;
+ if(!Array.isArray(s.creditedIntervals)){s.creditFloor=Math.max(0,s.lastEnd||0);s.creditedIntervals=[];}
+ recordIntervals(s,[{start,end}]);distribute(s);
+}
 function storageFail(){status=11;render();}
 function clearCompletion(){hold=null;holdUntil=0;clearTimeout(holdTimer);holdTimer=null;}
 function credit(start,end){
@@ -4287,7 +4333,7 @@ async function parse(file){
  if(!file||file.size>MAX_ZIP)throw Error('archive size');const zip=await JSZip.loadAsync(await file.arrayBuffer());const entries=Object.values(zip.files);if(entries.length>MAX_IMAGES*3+10)throw Error('entry count');
  let list,backup=false,backupTotal=null,removed=[];const mf=zip.file('manifest.json');
  if(mf){const m=JSON.parse(new TextDecoder().decode(await bytesOf(mf,256*1024)));backup=m.format==='ear-trainer-gallery-backup';if((backup?![1,2].includes(m.version):m.version!==1)||(!backup&&m.format!=='ear-trainer-gallery-pack')||!Array.isArray(m.images)||(!backup&&m.imageCount!==m.images.length))throw Error('manifest');
-  list=m.images.map(x=>backup?{path:x.path,ms:x.ms,id:x.id,favorite:!!x.favorite}:{path:x,ms:0,id:m.originalIds?.[x],favorite:false});if(backup&&Number.isSafeInteger(m.totalCreditMs)&&m.totalCreditMs>=0)backupTotal=m.totalCreditMs;
+  list=m.images.map(x=>backup?{path:x.path,ms:x.ms,id:x.id,favorite:!!x.favorite}:{path:x,ms:0,id:m.originalIds?.[x],favorite:false});if(backup&&m.totalCreditMs!==undefined){if(!Number.isSafeInteger(m.totalCreditMs)||m.totalCreditMs<0)throw Error('backup entitlement');backupTotal=m.totalCreditMs;}
   if(backup&&m.version===2&&!Array.isArray(m.deletedImages))throw Error('deleted images');
   if(backup&&m.deletedImages!==undefined){if(!Array.isArray(m.deletedImages))throw Error('deleted images');const byId=new Map();for(const r of m.deletedImages){if(!r||typeof r.id!=='string'||!/^img-[a-f0-9]{8}-[0-9]+$/.test(r.id)||!Number.isSafeInteger(r.ms)||r.ms<0||r.ms>DURATION)throw Error('deleted image');const old=byId.get(r.id);byId.set(r.id,{id:r.id,ms:Math.max(old?.ms||0,r.ms)});}removed=[...byId.values()];}
  }else list=entries.filter(x=>!x.dir&&/\.(jpe?g|png|webp)$/i.test(x.name)&&!x.name.startsWith('__MACOSX/')).map(x=>({path:x.name,ms:0}));
@@ -4297,20 +4343,33 @@ async function parse(file){
   const id=typeof x.id==='string'&&/^img-[a-f0-9]{8}-[0-9]+$/.test(x.id)?x.id:originalId;
   // Backups contain previously normalized bytes; do not repeatedly re-encode.
   const blob=backup?new Blob([bytes],{type}):await normalizeImage(bytes,type);records.push({id,ms:Math.floor(x.ms),mime:blob.type,blob,favorite:!!x.favorite});
- }return {records:backup?records:shuffle(records),backupTotal,removed};
+ }
+ if(backup){
+  const claimed=new Map();for(const r of [...records,...removed])claimed.set(r.id,Math.max(claimed.get(r.id)||0,r.ms));
+  const minimum=[...claimed.values()].reduce((n,ms)=>n+ms,0);
+  if(backupTotal===null)backupTotal=minimum;
+  if(backupTotal<minimum)throw Error('invalid backup entitlement');
+ }
+ return {records:backup?records:shuffle(records),backupTotal,removed};
 }
 async function importFile(file,remotePackId=null,canCommit=null){const {records,backupTotal,removed}=await parse(file);return serial(async()=>{const result=await mutate((s,images)=>{
- if(canCommit&&!canCommit())throw new DOMException('Import cancelled','AbortError');reconcile(s,intervals());const entitled=spent(s)+s.bankMs;let n=0,d=0;
+ if(canCommit&&!canCommit())throw new DOMException('Import cancelled','AbortError');reconcile(s,intervals());const entitled=spent(s)+s.bankMs;let n=0,d=0;const deleteIds=[],writeRecords=[];
  for(const receipt of removed)rememberDeleted(s,receipt.id,receipt.ms);
  const deleted=new Map(deletedImages(s).map(x=>[x.id,x]));
  // Deletion is durable across ordinary packs and backup merges. If a backup
  // deletes a locally completed picture, its consumed time must stay consumed.
- s.items=s.items.filter(item=>{const receipt=deleted.get(item.id);if(!receipt)return true;if(item.ms>=DURATION)receipt.ms=Math.max(receipt.ms,DURATION);images.delete(item.id);return false;});
+ s.items=s.items.filter(item=>{const receipt=deleted.get(item.id);if(!receipt)return true;if(item.ms>=DURATION)receipt.ms=Math.max(receipt.ms,DURATION);deleteIds.push(item.id);return false;});
  const map=new Map(s.items.map(x=>[x.id,x]));
- for(const r of records){if(deleted.has(r.id)){d++;continue;}const old=map.get(r.id);if(old){old.ms=Math.max(old.ms,r.ms);old.favorite=!!(old.favorite||r.favorite);d++;}else{const item={id:r.id,mime:r.mime,ms:r.ms,favorite:!!r.favorite};images.put(r.blob,r.id);s.items.push(item);map.set(r.id,item);n++;}}
+ for(const r of records){if(deleted.has(r.id)){if(r.ms>=DURATION)deleted.get(r.id).ms=Math.max(deleted.get(r.id).ms,DURATION);d++;continue;}const old=map.get(r.id);if(old){old.ms=Math.max(old.ms,r.ms);old.favorite=!!(old.favorite||r.favorite);d++;}else{const item={id:r.id,mime:r.mime,ms:r.ms,favorite:!!r.favorite};writeRecords.push(r);s.items.push(item);map.set(r.id,item);n++;}}
  // A backup is a cumulative entitlement, not an additional time award.
  // Reimporting an older backup must not replenish already spent credit.
- s.bankMs=Math.max(0,Math.max(entitled,backupTotal??0)-spent(s));distribute(s);
+ const budget=Math.max(entitled,backupTotal??0),used=spent(s);
+ // With legacy scalar balances, independent earning cannot be proved.
+ // Reject conflicting spends atomically, never mint time or relock images.
+ if(used>budget)throw Error('gallery-credit-conflict');
+ s.bankMs=budget-used;distribute(s);
+ for(const id of deleteIds)images.delete(id);
+ for(const r of writeRecords)images.put(r.blob,r.id);
  if(remotePackId)s.remotePacks=[...new Set([...(s.remotePacks||[]),remotePackId])];return {n,d};});render();return result;});}
 function bankLabel(){return ({en:'saved time','zh-TW':'已累積待兌換',ja:'繰越時間',de:'Zeitguthaben',it:'tempo accumulato',el:'αποθηκευμένος χρόνος'})[document.documentElement.lang]||'saved time';}
 function format(ms){const n=Math.max(0,Math.floor(ms/1000));return String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');}
@@ -4328,7 +4387,7 @@ function updateCollectionControls(){
  const clear=$('galleryClearWaiting');if(clear)clear.disabled=!loaded||busy||!waitingItems(state).length;
 }
 function collectionHint(){const u=unlocked(state).length,w=waitingItems(state).length,f=favoriteCount();const base=`${tr(4)} ${u} · ${tr(5)} ${w}`;return `${base}${f?` · ${tr(34,{f})}`:''}${state.bankMs?` · ${format(state.bankMs)} ${bankLabel()}`:''}`;}
-function progressText(item){const p=Math.max(0,Math.min(1,item.ms/DURATION));return `${format(item.ms)} / 06:00 · ${p===1?'100':(p*100).toFixed(1)}%`;}
+function progressText(item){const p=Math.max(0,Math.min(1,item.ms/DURATION));return `${format(item.ms)} / 06:00 · ${p===1?'100':Math.min(99.9,p*100).toFixed(1)}%`;}
 function render(){
  if(!$('galleryManage'))return;
  const done=unlocked(state).length, waiting=state.items.length-done;
@@ -4343,7 +4402,7 @@ function render(){
  $('galleryCollection').disabled=!loaded||busy;$('galleryManage').hidden=practice;
  for(const [id,i] of [['galleryTitle',0],['galleryImport',1],['galleryCollection',2],['galleryEnabledLabel',3],['galleryBackup',12],['galleryClose',17],['galleryPrev',18],['galleryNext',19],['galleryLocal',21],['galleryRule',22],['galleryShowFav',23],['galleryShowAll',24],['galleryShowWaiting',5],['galleryClearWaiting',25]])text(id,tr(i));
  text('galleryCounts',`${tr(4)} ${done} · ${tr(5)} ${waiting}${state.bankMs?` · ${format(state.bankMs)} ${bankLabel()}`:''}`);
- text('galleryNotice',typeof status==='number'?tr(status):status);text('galleryCollectionHint',collectionHint());updateCollectionControls();
+ text('galleryNotice',typeof status==='number'?tr(status):status);text('galleryCollectionHint',collectionHint());updateCollectionControls();refreshCollection();
  $('galleryPreview').hidden=!visible||!item;$('galleryTrack').hidden=!visible||!item;
  if(!visible){if(shownId)releasePreview();return;}
  // An exhausted queue has no current picture or current percentage. Never
@@ -4372,11 +4431,25 @@ function setPractice(active,isFree){
  }
  render();if(!active&&!isFree)requestSync(true);
 }
-function clearCollection(){collectionToken++;for(const url of collectionURLs)URL.revokeObjectURL(url);collectionURLs=[];$('galleryCollectionGrid').replaceChildren();}
+function clearCollection(){collectionSignature=null;collectionToken++;for(const url of collectionURLs)URL.revokeObjectURL(url);collectionURLs=[];$('galleryCollectionGrid').replaceChildren();}
+function pageSignature(items,page){return JSON.stringify([collectionMode,items.length,page,...items.slice(page*12,page*12+12).map(x=>[x.id,x.ms>=DURATION,!!x.favorite])]);}
+function refreshCollection(){
+ if(collectionSignature===null||$('galleryCollectionPanel').hidden)return;
+ const items=collectionItems(),page=Math.min(Math.max(0,Math.ceil(items.length/12)-1),collectionPage);
+ if(pageSignature(items,page)!==collectionSignature){void showCollection();return;}
+ const byId=new Map(items.map(x=>[x.id,x]));
+ for(const tile of $('galleryCollectionGrid').children){
+  const item=byId.get(tile.dataset.imageId);if(!item)continue;
+  const ms=String(item.ms);if(tile.dataset.progressMs===ms)continue;
+  tile.dataset.progressMs=ms;
+  const progress=[...tile.children].find(x=>x.className==='gallery-tile-progress');if(progress)progress.textContent=progressText(item);
+  tile.setAttribute('aria-label',`${tr(6)} ${state.items.findIndex(x=>x.id===item.id)+1} · ${progressText(item)}`);
+ }
+}
 async function showCollection(mode=collectionMode){
  collectionMode=mode;clearCollection();const token=collectionToken;
  const items=collectionItems(),max=Math.max(0,Math.ceil(items.length/12)-1);
- collectionPage=Math.min(max,Math.max(0,collectionPage));$('galleryCollectionPanel').hidden=false;
+ collectionPage=Math.min(max,Math.max(0,collectionPage));collectionSignature=pageSignature(items,collectionPage);$('galleryCollectionPanel').hidden=false;
  const grid=$('galleryCollectionGrid');$('galleryPrev').disabled=collectionPage===0;$('galleryNext').disabled=collectionPage>=max;
  updateCollectionControls();text('galleryCollectionHint',collectionHint());
  text('galleryPage',items.length?`${collectionPage+1}/${max+1}`:(collectionMode==='waiting'?tr(35):collectionMode==='favorites'?tr(33):tr(16)));
@@ -4403,6 +4476,7 @@ async function showCollection(mode=collectionMode){
    grid.append(b);
   }catch(_){storageFail();}
  }
+ if(token===collectionToken)refreshCollection();
 }
 function refreshDetailMeta(){const item=state.items.find(x=>x.id===detailId);if(!item)return;const fav=$('galleryFavoriteToggle'),del=$('galleryDeleteImage');if(fav)fav.textContent=tr(item.favorite?28:27);if(del)del.textContent=tr(29);}
 async function openDetail(id){const item=state.items.find(x=>x.id===id);if(practice||!item||item.ms<DURATION)return;try{const blob=await readImage(item.id);if(!blob||practice)return;detailId=id;if(detailURL)URL.revokeObjectURL(detailURL);detailURL=URL.createObjectURL(blob);$('galleryDetailImage').src=detailURL;refreshDetailMeta();const dialog=$('galleryDetail');if(typeof dialog.showModal==='function')dialog.showModal();else dialog.setAttribute('open','');}catch(_){storageFail();}}
@@ -4448,13 +4522,14 @@ async function limitedBytes(response,limit,exact=false){
  for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
  return bytes;
 }
+function safePackName(file){return typeof file==='string'&&file.length<=255&&/\.zip$/i.test(file)&&!/[\\/\x00-\x1f\x7f]/.test(file)&&file!=='.zip';}
 async function getPacks(url,options){
  const packs=new Map();
  try{
   const response=await fetch(url,options);
   if(response.ok){const m=JSON.parse(new TextDecoder().decode(await limitedBytes(response,256*1024)));
    if(m.format!=='ear-trainer-gallery-feed'||m.version!==1||!Array.isArray(m.packs)||m.packs.length>1000)throw Error('feed');
-   const ids=new Set();for(const pack of m.packs){if(!pack||typeof pack.id!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(pack.id)||ids.has(pack.id)||typeof pack.file!=='string'||!/^[-a-zA-Z0-9_.]+\.zip$/i.test(pack.file)||pack.file.includes('..')||!Number.isInteger(pack.bytes)||pack.bytes<=0||pack.bytes>MAX_ZIP||typeof pack.sha256!=='string'||! /^[a-f0-9]{64}$/.test(pack.sha256))throw Error('feed entry');ids.add(pack.id);}
+   const ids=new Set();for(const pack of m.packs){if(!pack||typeof pack.id!=='string'||!/^[-a-zA-Z0-9_]{1,100}$/.test(pack.id)||ids.has(pack.id)||!safePackName(pack.file)||!Number.isInteger(pack.bytes)||pack.bytes<=0||pack.bytes>MAX_ZIP||typeof pack.sha256!=='string'||! /^[a-f0-9]{64}$/.test(pack.sha256))throw Error('feed entry');ids.add(pack.id);}
    for(const pack of m.packs)packs.set(pack.file,pack);
   }
  }catch(error){if(options.signal.aborted)throw error;}
@@ -4465,7 +4540,7 @@ async function getPacks(url,options){
    const response=await fetch('https://api.github.com/repos/ChoChuki/ear_trainer/contents/gallery?ref=main',{...options,credentials:'omit'});
    if(response.ok){const list=JSON.parse(new TextDecoder().decode(await limitedBytes(response,2*1024*1024)));
     if(Array.isArray(list))for(const item of list){const file=item.name;
-     if(item.type!=='file'||typeof file!=='string'||!/^[-a-zA-Z0-9_.]+\.zip$/i.test(file)||file.includes('..')||!Number.isInteger(item.size)||item.size<=0||item.size>MAX_ZIP||! /^[a-f0-9]{40}$/.test(item.sha))continue;
+     if(item.type!=='file'||!safePackName(file)||!Number.isInteger(item.size)||item.size<=0||item.size>MAX_ZIP||! /^[a-f0-9]{40}$/.test(item.sha))continue;
      // Existing explicit feed entries retain their identity. Upload new packs
      // under unique names; a Git blob id uniquely identifies unlisted packs.
      if(!packs.has(file))packs.set(file,{id:'gh-'+item.sha,file,bytes:item.size,gitSha:item.sha});
@@ -4492,7 +4567,7 @@ async function syncRemote(){
    if(!mayContinue()||busy)break;
    state=await readState();if(!mayContinue()||busy)break;if((state.remotePacks||[]).includes(pack.id))continue;
    try{
-    const download=await fetch(new URL(pack.file,url),options);if(!download.ok)throw Error('pack download');
+    const download=await fetch(new URL(encodeURIComponent(pack.file),url),options);if(!download.ok)throw Error('pack download');
     const bytes=await limitedBytes(download,pack.bytes,true);if(!mayContinue()||busy)break;
     await verifyPack(bytes,pack);if(!mayContinue()||busy)break;
     // Only the validated local import locks Start, not the download.
@@ -4505,7 +4580,7 @@ async function syncRemote(){
  finally{clearTimeout(timeout);syncController=null;const again=syncAgain;syncAgain=false;if(again)requestSync(true);}
  return added;
 }
-async function setup(){$('galleryManage').addEventListener('toggle',()=>{if($('galleryManage').open)root.TrainingTracker?.pause();});try{await mutate(s=>reconcile(s,intervals()));loaded=true;render();}catch(_){storageFail();} $('galleryImport').onclick=()=>$('galleryFile').click();$('galleryFile').onchange=async e=>{const files=[...e.target.files];if(!files.length||practice||busy)return;root.TrainingTracker?.pause();status=8;setBusy(true);let n=0,d=0,failed=false;for(const file of files){try{const result=await importFile(file);n+=result.n;d+=result.d;}catch(_){failed=true;}}status=failed?(n||d?tr(9,{n,d})+' '+tr(10):10):tr(9,{n,d});e.target.value='';setBusy(false);if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);};$('galleryEnabled').onchange=e=>{const value=e.target.checked;root.TrainingTracker?.pause();serial(async()=>{await mutate(s=>{s.enabled=value;distribute(s);});render();if(value)requestSync(true);else syncController?.abort();}).catch(storageFail);};$('galleryCollection').onclick=()=>{root.TrainingTracker?.pause();if($('galleryCollectionPanel').hidden){collectionPage=0;showCollection(collectionMode);}else{$('galleryCollectionPanel').hidden=true;clearCollection();}};$('galleryShowAll').onclick=()=>{collectionPage=0;showCollection('all');};$('galleryShowFav').onclick=()=>{collectionPage=0;showCollection('favorites');};$('galleryShowWaiting').onclick=()=>{collectionPage=0;showCollection('waiting');};$('galleryClearWaiting').onclick=()=>{root.TrainingTracker?.pause();clearWaitingQueue();};$('galleryPrev').onclick=()=>{collectionPage--;showCollection(collectionMode);};$('galleryNext').onclick=()=>{collectionPage++;showCollection(collectionMode);};$('galleryFavoriteToggle').onclick=()=>{root.TrainingTracker?.pause();toggleFavorite();};$('galleryDeleteImage').onclick=()=>{root.TrainingTracker?.pause();removeUnlockedImage();};$('galleryClose').onclick=()=>{const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}};$('galleryDetail').addEventListener('close',closeDetail);$('galleryBackup').onclick=async()=>{if(busy||practice)return;root.TrainingTracker?.pause();status=13;setBusy(true);try{const blob=await exportBackup(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Ear-Trainer-Gallery-Backup.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);status=14;}catch(_){status=15;}finally{setBusy(false);}};root.addEventListener('pageshow',()=>{serial(async()=>{await mutate(s=>reconcile(s,intervals()));render();requestSync();}).catch(storageFail);});root.addEventListener('online',()=>requestSync(true));root.addEventListener('focus',()=>requestSync());document.addEventListener('visibilitychange',()=>{if(document.hidden)syncController?.abort();else requestSync();});root.addEventListener('pagehide',()=>syncController?.abort());setInterval(()=>requestSync(),SYNC_INTERVAL);requestSync(true);}
+async function setup(){$('galleryManage').addEventListener('toggle',()=>{if($('galleryManage').open)root.TrainingTracker?.pause();});try{await mutate(s=>reconcile(s,intervals()));loaded=true;render();}catch(_){storageFail();} $('galleryImport').onclick=()=>$('galleryFile').click();$('galleryFile').onchange=async e=>{const files=[...e.target.files];if(!files.length||practice||busy)return;root.TrainingTracker?.pause();status=8;setBusy(true);let n=0,d=0,failed=false,conflict=false;for(const file of files){try{const result=await importFile(file);n+=result.n;d+=result.d;}catch(error){failed=true;conflict=conflict||error?.message==='gallery-credit-conflict';}}status=failed?(conflict?((n||d?tr(9,{n,d})+' ':'')+conflictMessage()):(n||d?tr(9,{n,d})+' '+tr(10):10)):tr(9,{n,d});e.target.value='';setBusy(false);if(!$('galleryCollectionPanel').hidden)showCollection(collectionMode);};$('galleryEnabled').onchange=e=>{const value=e.target.checked;root.TrainingTracker?.pause();serial(async()=>{await mutate(s=>{s.enabled=value;distribute(s);});render();if(value)requestSync(true);else syncController?.abort();}).catch(storageFail);};$('galleryCollection').onclick=()=>{root.TrainingTracker?.pause();if($('galleryCollectionPanel').hidden){collectionPage=0;showCollection(collectionMode);}else{$('galleryCollectionPanel').hidden=true;clearCollection();}};$('galleryShowAll').onclick=()=>{collectionPage=0;showCollection('all');};$('galleryShowFav').onclick=()=>{collectionPage=0;showCollection('favorites');};$('galleryShowWaiting').onclick=()=>{collectionPage=0;showCollection('waiting');};$('galleryClearWaiting').onclick=()=>{root.TrainingTracker?.pause();clearWaitingQueue();};$('galleryPrev').onclick=()=>{collectionPage--;showCollection(collectionMode);};$('galleryNext').onclick=()=>{collectionPage++;showCollection(collectionMode);};$('galleryFavoriteToggle').onclick=()=>{root.TrainingTracker?.pause();toggleFavorite();};$('galleryDeleteImage').onclick=()=>{root.TrainingTracker?.pause();removeUnlockedImage();};$('galleryClose').onclick=()=>{const dialog=$('galleryDetail');if(typeof dialog.close==='function')dialog.close();else{dialog.removeAttribute('open');closeDetail();}};$('galleryDetail').addEventListener('close',closeDetail);$('galleryBackup').onclick=async()=>{if(busy||practice)return;root.TrainingTracker?.pause();status=13;setBusy(true);try{const blob=await exportBackup(),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='Ear-Trainer-Gallery-Backup.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),5000);status=14;}catch(_){status=15;}finally{setBusy(false);}};root.addEventListener('pageshow',()=>{serial(async()=>{await mutate(s=>reconcile(s,intervals()));render();requestSync();}).catch(storageFail);});root.addEventListener('online',()=>requestSync(true));root.addEventListener('focus',()=>requestSync());document.addEventListener('visibilitychange',()=>{if(document.hidden)syncController?.abort();else requestSync();});root.addEventListener('pagehide',()=>syncController?.abort());setInterval(()=>requestSync(),SYNC_INTERVAL);requestSync(true);}
 root.EarGallery={credit,render,setPractice,importFile,exportBackup,readState,syncRemote,get busy(){return busy;},get loaded(){return loaded;}};
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup);else setup();
 })(window);
@@ -5079,7 +5154,7 @@ var _tone_0400_JCLive_sf2_file={
 	]
 };
 
-const APP_VERSION = "3.1.5";
+const APP_VERSION = "3.1.6";
 const pageOptions = new URLSearchParams(location.search);
 const instrumentMode = pageOptions.get("instrument") === "piano" ? "piano" : "violin";
 if (instrumentMode === "piano") {
@@ -5401,13 +5476,13 @@ const pendingVoices = new Map();
 function playFreeVoice(midi, timbre) {
     releaseVoice(midi);
     const envelope = player.queueWaveTable(audioContext, masterGain, selectedPreset(timbre), 0, midi, 8, 0.76);
-    if (envelope) activeVoices.set(midi, envelope);
+    if (envelope) activeVoices.set(midi, {envelope, source:envelope.audioBufferSourceNode});
 }
 
 function releaseVoice(midi) {
     const voice = activeVoices.get(midi);
     if (!voice) return;
-    voice.cancel();
+    if (voice.envelope.audioBufferSourceNode===voice.source && voice.envelope.pitch===midi) voice.envelope.cancel();
     activeVoices.delete(midi);
 }
 
@@ -5639,16 +5714,16 @@ function pickAP(kind,value,now=performance.now()){if(phase!=='answer'||session?.
  for(const b of $('apNameKeys').children)b.classList.toggle('picked',Number(b.dataset.pc)===pickName);
  for(const b of $('apOctaveKeys').children)b.classList.toggle('picked',Number(b.dataset.octave)===pickOctave);
 }
-function saveRow(namespace,store,row){const copy={...row},key=journalPrefix+namespace+':'+instrumentMode+':'+store+':'+row.id,raw=JSON.stringify(copy);
+function saveRow(namespace,store,row){const copy={...row},site=instrumentMode,key=journalPrefix+namespace+':'+site+':'+store+':'+row.id,raw=JSON.stringify(copy);
  try{localStorage.setItem(key,raw);}catch(_){}
- writeQueue=writeQueue.then(async()=>{if(await S.putRows(instrumentMode,store,[copy],namespace)!==false&&get(key)===raw)localStorage.removeItem(key);}).catch(TrainingCore.storageError);
+ writeQueue=writeQueue.then(async()=>{if(await S.putRows(site,store,[copy],namespace)!==false&&get(key)===raw)localStorage.removeItem(key);}).catch(TrainingCore.storageError);
 }
 async function recoverJournals(){
  for(const namespace of ['ap','iv'])for(const site of ['piano','violin']){
-  const prefixes=[journalPrefix+namespace+':'+site+':', (namespace==='ap'?'ap-focus':'interval-focus')+'-pending-'+site+':','iv-focus-pending-'+site+':'];
+  const prefixes=[journalPrefix+namespace+':'+site+':', (namespace==='ap'?'ap-focus':'interval-focus')+'-pending-'+site+':',...(namespace==='iv'?['iv-focus-pending-'+site+':']:[])];
   let keys=[];try{keys=Object.keys(localStorage);}catch(_){}
   for(const key of keys){const prefix=prefixes.find(p=>key.startsWith(p));if(!prefix)continue;const store=key.slice(prefix.length).split(':')[0],raw=get(key),row=read(key);if(!['trials','sessions'].includes(store)||!row||typeof row.id!=='string')continue;
-   const rows=await S.allRows(site,store,namespace),old=rows.find(r=>r.id===row.id);if(!old||(!['answered','timeout','relative'].includes(old.result)&&!old.completed&&(row.submittedAt||row.finished||row.playedAt||0)>=(old.submittedAt||old.finished||old.playedAt||0))){if(await S.putRows(site,store,[row],namespace)===false)continue;}try{if(get(key)===raw)localStorage.removeItem(key);}catch(_){}
+   const rows=await S.allRows(site,store,namespace),old=rows.find(r=>r.id===row.id);if(!(store==='trials'&&S.isFinalTrial(old))&&S.preferRow(old,row,store)===row){if(await S.putRows(site,store,[row],namespace)===false)continue;}try{if(get(key)===raw)localStorage.removeItem(key);}catch(_){}
   }
  }
 }
@@ -5707,10 +5782,10 @@ function paintFeedback(row,a){
  }else {markReference();markPitch(row.target,'correct');if(row.guessMidi!==null&&row.guessMidi!==undefined&&!row.correct)markPitch(row.guessMidi,'wrong');$('intervalAnswers').querySelector(`[data-interval="${row.size}"]`)?.classList.add('correct');if(Number.isInteger(row.guess)&&!row.correct)$('intervalAnswers').querySelector(`[data-interval="${row.guess}"]`)?.classList.add('wrong');}
 }
 function submit(guess,octave=null,selectedMidi=null,now=performance.now()){if(!testActive||phase!=='answer'||!trial)return;const row=trial,a=session;const late=guess==='timeout'||(deadline!==null&&now>deadline),relative=guess==='relative';
- row.result=late?'timeout':relative?'relative':'answered';row.guess=late||relative?null:guess;row.guessOctave=late?null:octave;row.guessMidi=selectedMidi;row.partialName=late?pickName:null;row.nameRtMs=a.mode==='single'&&Number.isFinite(pickNameAt)?Math.max(0,Math.round(pickNameAt-onset)):a.mode==='single'&&!late?Math.max(0,Math.round(now-onset)):null;
+ row.result=late?'timeout':relative?'relative':'answered';row.guess=late||relative?null:guess;row.guessOctave=late?null:octave;row.guessMidi=selectedMidi;row.partialName=late?pickName:null;row.nameRtMs=a.mode==='single'&&!late&&!relative?Math.max(0,Math.round((guess===pickName&&Number.isFinite(pickNameAt)?pickNameAt:now)-onset)):null;
  if(!late&&!relative){if(a.mode==='single')Object.assign(row,U.gradeAP(row.target,guess,octave,a.known));else row.correct=selectedMidi!==null?selectedMidi===row.target:guess===row.size;}
  if(!late){const rt=Math.max(0,Math.round(now-onset));if(row.replayed)row.assistedRtMs=rt;else row.rtMs=rt;}
- row.submittedAt=Date.now();cancelAudio();phase='done';a.total++;if(row.correct)a.correct++;a.rows.push({...row});saveRow(a.mode==='single'?'ap':'iv','trials',row);saveSession();TrainingTracker.activity('answer');
+ row.submittedAt=Date.now();cancelAudio();phase='done';a.total++;if(row.correct)a.correct++;a.rows.push({...row});saveRow(a.mode==='single'?'ap':'iv','trials',row);saveSession();if(!late)TrainingTracker.activity('answer');
  // A miss (including a wrong octave or timeout) requires explicit Next.
  // Blind tests pause after every answer, so the pause cannot reveal correctness.
  a.reviewPaused=a.blind||!row.correct||row.octaveCorrect===false;
@@ -5727,6 +5802,7 @@ function submit(guess,octave=null,selectedMidi=null,now=performance.now()){if(!t
     const end=APFocusModel.outputClock(audioContext,(voice.when??at+.8)+PLAY_DURATION);
     nextDelay=Math.max(2000,end.when-performance.now()+250);
    }else if(a.mode==='interval'){queueInstrumentNote(row.timbre,row.reference,at,.55);queueInstrumentNote(row.timbre,row.target,at+.7,.6);}else queueInstrumentNote(row.timbre,row.target,at,.7);
+   if(late)TrainingTracker.activity('question');
   }catch(_){}}
  }
  render();if(a.auto&&!a.reviewPaused){const token=generation;nextTimer=setTimeout(()=>{if(canContinue(token)&&phase==='done'&&!a.reviewPaused)newQuestion();},nextDelay);}
@@ -5740,18 +5816,18 @@ function stop(interrupted=false){if(!testActive)return;cancelAudio();releaseAllK
 function percent(n,d){return d?`${n}/${d} (${Math.round(100*n/d)}%)`:'—';}
 function line(parent,text){const p=document.createElement('p');p.textContent=text;parent.append(p);}
 function scoreLines(parent,rows,isAP){const attempts=rows.filter(r=>['answered','timeout','relative','assisted'].includes(r.result));if(!attempts.length){line(parent,tr('noHistory'));return;}
- const unassisted=attempts.filter(r=>!r.replayed);const hits=unassisted.filter(r=>r.correct);line(parent,`${tr('firstTry')}: ${percent(hits.length,unassisted.length)} · ${tr('assisted')}: ${attempts.length-unassisted.length}`);
- if(isAP){const set=r=>Array.isArray(r.learned)?r.learned:r.known;const pitch=r=>r.pitch??r.target;const usable=attempts.filter(r=>Array.isArray(set(r))&&Number.isInteger(pitch(r)));const targets=usable.filter(r=>set(r).includes(pitch(r)%12));const outside=usable.filter(r=>!set(r).includes(pitch(r)%12));line(parent,`${tr('hits')}: ${percent(targets.filter(r=>r.correct&&!r.replayed).length,targets.filter(r=>!r.replayed).length)}`);const byPc=U.range(0,11).map(pc=>{const group=targets.filter(r=>pitch(r)%12===pc);return group.length?`${U.names[pc]} ${percent(group.filter(r=>r.correct&&!r.replayed).length,group.filter(r=>!r.replayed).length)}`:null;}).filter(Boolean);if(byPc.length)line(parent,byPc.join(' · '));line(parent,`${tr('alarms')}: ${percent(outside.filter(r=>!r.replayed&&set(r).includes(r.guess)).length,outside.filter(r=>!r.replayed).length)}`);const placed=usable.filter(r=>r.octaveCorrect!==null&&r.octaveCorrect!==undefined&&r.correct&&!r.replayed);line(parent,`${tr('octaveScore')}: ${percent(placed.filter(r=>r.octaveCorrect).length,placed.length)}`);const rested=usable.filter(r=>r.eligibleCold);line(parent,`${tr('rested')}: ${percent(rested.filter(r=>r.correct&&!r.replayed).length,rested.length)}`);}
+ const unassisted=attempts.filter(r=>!r.replayed);const hits=unassisted.filter(r=>r.correct);line(parent,`${tr('firstTry')}: ${percent(hits.length,attempts.length)} · ${tr('assisted')}: ${attempts.length-unassisted.length}`);
+ if(isAP){const set=r=>Array.isArray(r.learned)?r.learned:r.known;const pitch=r=>r.pitch??r.target;const usable=attempts.filter(r=>Array.isArray(set(r))&&Number.isInteger(pitch(r)));const targets=usable.filter(r=>set(r).includes(pitch(r)%12));const outside=usable.filter(r=>!set(r).includes(pitch(r)%12));line(parent,`${tr('hits')}: ${percent(targets.filter(r=>r.correct&&!r.replayed).length,targets.length)}`);const byPc=U.range(0,11).map(pc=>{const group=targets.filter(r=>pitch(r)%12===pc);return group.length?`${U.names[pc]} ${percent(group.filter(r=>r.correct&&!r.replayed).length,group.length)}`:null;}).filter(Boolean);if(byPc.length)line(parent,byPc.join(' · '));line(parent,`${tr('alarms')}: ${percent(outside.filter(r=>!r.replayed&&set(r).includes(r.guess)).length,outside.filter(r=>!r.replayed).length)}`);const placed=usable.filter(r=>r.octaveCorrect!==null&&r.octaveCorrect!==undefined&&r.correct&&!r.replayed);line(parent,`${tr('octaveScore')}: ${percent(placed.filter(r=>r.octaveCorrect).length,placed.length)}`);const rested=usable.filter(r=>r.eligibleCold);line(parent,`${tr('rested')}: ${percent(rested.filter(r=>r.correct&&!r.replayed).length,rested.length)}`);}
  const median=S.median(hits.map(r=>r.nameRtMs??r.rtMs).filter(Number.isFinite));if(Number.isFinite(median))line(parent,`${tr('latency')}: ${(median/1000).toFixed(2)} s`);
 }
-function showSummary(a){$('sessionSummary').hidden=false;const body=$('summaryBody');body.replaceChildren();scoreLines(body,a.rows,a.mode==='single');$('reviewDetails').hidden=!a.rows.length;$('reviewDetails').open=false;$('reviewList').replaceChildren(...a.rows.slice(-200).map(r=>{const li=document.createElement('li');const guessed=a.mode==='single'?(Number.isInteger(r.guess)?U.names[r.guess]+(r.guessOctave??''):r.guess==='out'?tr('other'):r.guess==='unsure'?tr('unsure'):'—'):(r.guess??'—');li.textContent=feedbackText(r,a)+' · '+guessed;return li;}));}
+function showSummary(a){$('sessionSummary').hidden=false;const body=$('summaryBody');body.replaceChildren();scoreLines(body,a.rows,a.mode==='single');$('reviewDetails').hidden=!a.rows.length;$('reviewDetails').open=false;$('reviewList').replaceChildren(...a.rows.map(r=>{const li=document.createElement('li');const guessed=r.result==='relative'?tr('relative'):r.result==='timeout'?tr('timeout'):a.mode==='single'?(Number.isInteger(r.guess)?U.names[r.guess]+(r.guessOctave??''):r.guess==='out'?tr('other'):r.guess==='unsure'?tr('unsure'):'—'):(Number.isInteger(r.guessMidi)?`${label(r.reference)} → ${label(r.guessMidi)} (${r.guess})`:(r.guess??'—'));li.textContent=feedbackText(r,a)+' · '+guessed;return li;}));}
 async function refreshHistory(){const token=++historyGeneration;await writeQueue;const [ap,iv,rp]=await Promise.all([S.allRows(instrumentMode,'trials'),S.allRows(instrumentMode,'trials','iv'),RelativePitchCourse.history(instrumentMode)]);if(token!==historyGeneration)return;const box=$('historyBody');box.replaceChildren();line(box,tr('historyNote'));const heading=document.createElement('strong');heading.textContent=tr('one');box.append(heading);scoreLines(box,ap,true);const h=document.createElement('strong');h.textContent=tr('two');box.append(h);scoreLines(box,iv,false);if(rp.records.length)line(box,tr('legacyRP')+': '+rp.records.length);}
 async function exportHistory(){await writeQueue;const data={format:'ear-trainer-unified',version:1,created:Date.now(),data:{}};for(const site of ['piano','violin'])for(const ns of ['ap','iv','rp']){if(ns==='rp'){const rp=await RelativePitchCourse.history(site);data.data[site+':'+ns]={trials:rp.records.map((r,i)=>({...r,id:r.id??site+'-legacy-rp-trial-'+i})),sessions:rp.sessions.map((r,i)=>({...r,id:r.id??site+'-legacy-rp-session-'+i}))};}else data.data[site+':'+ns]={trials:await S.allRows(site,'trials',ns),sessions:await S.allRows(site,'sessions',ns)};}const url=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='Ear-Trainer-'+S.day()+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
 async function importHistory(file){if(!file||testActive||importBusy)return;importBusy=true;validate();try{if(file.size>64*1024*1024)throw Error();const data=JSON.parse(await file.text());let groups;
  if(data.format==='ear-trainer-unified'&&data.version===1&&data.data&&typeof data.data==='object')groups=data.data;else if(['focused-ap','focused-interval'].includes(data.format)&&data.version===1&&['piano','violin'].includes(data.site))groups={[data.site+':'+(data.format==='focused-ap'?'ap':'iv')]:data};else throw Error();
  // Validate shape before writing; never overwrite an existing final record.
  for(const [key,g] of Object.entries(groups)){if(!/^(piano|violin):(ap|iv|rp)$/.test(key)||!g||!['trials','sessions'].every(store=>Array.isArray(g[store])&&g[store].every(r=>r&&typeof r==='object'&&typeof r.id==='string'&&r.id.length<250)))throw Error();}
- for(const [key,g] of Object.entries(groups)){const [site,ns]=key.split(':');for(const store of ['trials','sessions']){const existing=new Map((await S.allRows(site,store,ns)).map(r=>[r.id,r]));const rows=g[store].filter(r=>{const old=existing.get(r.id);return !old||(store==='trials'&&!['answered','relative','timeout'].includes(old.result)&&['answered','relative','timeout'].includes(r.result))||(store==='sessions'&&!old.completed&&Number(r.attempted)>Number(old.attempted));});if(rows.length&&await S.putRows(site,store,rows,ns)===false)throw Error();}}
+ for(const [key,g] of Object.entries(groups)){const [site,ns]=key.split(':');for(const store of ['trials','sessions']){const existing=new Map((await S.allRows(site,store,ns)).map(r=>[r.id,r]));const rows=g[store].filter(r=>{const old=existing.get(r.id);return !(store==='trials'&&S.isFinalTrial(old))&&S.preferRow(old,r,store)===r;});if(rows.length&&await S.putRows(site,store,rows,ns)===false)throw Error();}}
  $('historyNotice').textContent=tr('backupOk');refreshHistory();}catch(_){$('historyNotice').textContent=tr('backupBad');}finally{importBusy=false;validate();$('importFile').value='';}}
 function changeMode(next){if(testActive||window.EarGallery?.busy||!['single','interval','free'].includes(next)){$('modeSelect').value=mode;return;}TrainingTracker.pause();releaseAllKeys();cancelAudio();if(next==='interval'&&mode!=='interval'){rpLo=low;rpHi=high;}$('sessionSummary').hidden=true;summarySession=null;mode=next;renderSettings();}
 function setup(){

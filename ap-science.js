@@ -156,32 +156,53 @@
     }
     async function writeRows(id,store,rows,namespace) {
         const key=rowKey(id,store,namespace),recent=pageRows.get(key)||new Map();
-        for(const row of rows)recent.set(row.id,row);
+        for(const row of rows)recent.set(row.id,preferRow(recent.get(row.id),row,store));
         pageRows.set(key,recent);
         const fallback=()=>{
-            const saved=new Map(fallbackRows(id,store,namespace).concat(rows).map(r=>[r.id,r]));
-            return TrainingCore.write(`${namespace}-fallback-${id}-${store}`,[...saved.values()]);
+            const saved=mergeRows(fallbackRows(id,store,namespace).concat(rows),store);
+            return TrainingCore.write(`${namespace}-fallback-${id}-${store}`,saved);
         };
         const db=await dbFor(id,namespace);
         if (!db) return fallback();
         return new Promise(resolve=>{
             try {
                 const tx=db.transaction(store,'readwrite');
-                for (const row of rows) tx.objectStore(store).put(row);
+                for (const row of rows) {
+                    const target=tx.objectStore(store), read=target.get(row.id);
+                    read.onsuccess=()=>target.put(preferRow(read.result,row,store));
+                }
                 tx.oncomplete=()=>{db.close();resolve(true);};
                 tx.onabort=()=>{db.close();resolve(fallback());};
             } catch (_) {db.close();resolve(fallback());}
         });
     }
+    const isFinalTrial = r => !!r && (['answered','timeout','relative','assisted'].includes(r.result) || r.correct === true);
+    function preferRow(old, row, store) {
+        if (!old) return row;
+        if (store === 'trials') {
+            if (isFinalTrial(old) !== isFinalTrial(row)) return isFinalTrial(row) ? row : old;
+        } else {
+            const count = r => Number(r.attempted ?? r.total ?? r.count ?? 0);
+            if (count(old) !== count(row)) return count(row) > count(old) ? row : old;
+            if (!!old.completed !== !!row.completed) return row.completed ? row : old;
+        }
+        const stamp = r => Number(r.submittedAt ?? r.finished ?? r.playedAt ?? r.time ?? 0) || 0;
+        return stamp(row) >= stamp(old) ? row : old;
+    }
+    function mergeRows(rows, store) {
+        const map = new Map();
+        for (const row of rows) map.set(row.id, preferRow(map.get(row.id), row, store));
+        return [...map.values()];
+    }
     async function allRows(id,store,namespace = "ap") {
         const recent=[...(pageRows.get(rowKey(id,store,namespace))||new Map()).values()];
-        const fallback=[...new Map(fallbackRows(id,store,namespace).concat(recent).map(r=>[r.id,r])).values()], db=await dbFor(id,namespace);
+        const fallback=mergeRows(fallbackRows(id,store,namespace).concat(recent),store), db=await dbFor(id,namespace);
         if (!db) return fallback;
         return new Promise(resolve=>{
             try {
                 const tx=db.transaction(store,'readonly');
                 const request=tx.objectStore(store).getAll();
-                request.onsuccess=()=>resolve([...new Map(fallback.concat(request.result||[],recent).map(r=>[r.id,r])).values()]);
+                request.onsuccess=()=>resolve(mergeRows((request.result||[]).concat(fallback,recent),store));
                 request.onerror=()=>resolve(fallback);
                 tx.oncomplete=()=>db.close();
             } catch (_) {db.close();resolve(fallback);}
@@ -202,5 +223,5 @@
             meanError: chroma.length ? chroma.reduce((sum, r) => sum + chromaDistance(r.target % 12, r.guess), 0) / chroma.length : null};
     }
     root.APPitchScience = {ORDER, day, learned, makeSequence, effectiveRange, octaveBases, chromaDistance, loadCourse, saveCourse,
-        practiceToday, lastPracticeAt, markPractice, markLabel, lastLabelAt, clearLabel, rested, restMs, putRows, flushWrites, allRows, median, metrics};
+        practiceToday, lastPracticeAt, markPractice, markLabel, lastLabelAt, clearLabel, rested, restMs, putRows, flushWrites, allRows, isFinalTrial, preferRow, mergeRows, median, metrics};
 }(window));

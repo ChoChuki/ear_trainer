@@ -1,9 +1,11 @@
 """Gallery management UI regression using Chromium and the gallery IDB test double."""
+import re
 import io, tempfile, zipfile, json, base64
 from pathlib import Path
 from PIL import Image
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
+VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (ROOT/"app.js").read_text()).group(1)
 html=(ROOT/'single-file/index.html').read_text()
 shim="""<script>{const store={};Object.defineProperty(window,'localStorage',{value:new Proxy(store,{get(t,k){if(k==='getItem')return key=>Object.prototype.hasOwnProperty.call(t,key)?t[key]:null;if(k==='setItem')return (key,value)=>{t[key]=String(value)};if(k==='removeItem')return key=>delete t[key];return t[k];}})});}</script>"""
 html=html.replace('<head>','<head>'+shim+'<script>'+(ROOT/'tests/gallery-memory-idb.js').read_text()+'</script>',1)
@@ -16,7 +18,7 @@ with tempfile.TemporaryDirectory() as td:
   b=p.chromium.launch(executable_path='/usr/bin/chromium',headless=True,args=['--no-sandbox','--disable-dev-shm-usage'])
   page=b.new_page(viewport={'width':390,'height':844});errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
   page.set_content(html,wait_until='domcontentloaded');page.wait_for_function('ready&&EarGallery.loaded',timeout=10000)
-  assert page.text_content('#appVersion')=='3.1.5'
+  assert page.text_content('#appVersion')==VERSION
   page.locator('#galleryManage summary').click();page.locator('#galleryFile').set_input_files(str(pack));page.wait_for_function('!EarGallery.busy && EarGallery.readState().then(s=>s.items.length===3)',timeout=10000)
   page.evaluate('''async()=>{const t=Date.now()+1000;await EarGallery.credit(t,t+480000)}''')
   assert [x['ms'] for x in page.evaluate('EarGallery.readState()')['items']]==[360000,120000,0]
@@ -29,5 +31,5 @@ with tempfile.TemporaryDirectory() as td:
   page.locator('#galleryClearWaiting').click();page.wait_for_function('EarGallery.readState().then(s=>s.items.length===0&&s.bankMs===120000)')
   assert page.evaluate("__galleryDisk.get('images').size") == 0
   assert not errors,errors
-  print('PASS 3.1.5 gallery favorite/filter/backup/delete/clear queue; partial time retained; image blobs deleted',flush=True)
+  print(f'PASS {VERSION} gallery favorite/filter/backup/delete/clear queue; partial time retained; image blobs deleted',flush=True)
   b.close()

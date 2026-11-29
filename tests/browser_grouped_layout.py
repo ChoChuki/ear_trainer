@@ -3,6 +3,7 @@ import re,sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
+VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (ROOT/"app.js").read_text()).group(1)
 entry=sys.argv[1] if len(sys.argv)>1 else 'index.html'
 instrument=sys.argv[2] if len(sys.argv)>2 else 'violin'
 html=(ROOT/entry).read_text(encoding='utf-8')
@@ -20,7 +21,7 @@ with sync_playwright() as p:
     page=browser.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,service_workers='block')
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.set_content(html,wait_until='domcontentloaded');page.wait_for_function('ready',timeout=20000)
-    assert page.text_content('#appVersion')=='3.1.4'
+    assert page.text_content('#appVersion')==VERSION
     page.evaluate("""()=>{UnifiedModel.drawAP=()=>65;UnifiedModel.drawRP=()=>({reference:60,target:67,size:7,direction:'higher'});cfg.known=[4,5];cfg.octaves=[4,5];cfg.mask=false;cfg.auto=false;cfg.apLimit=null;cfg.rpLimit=null;renderSettings();}""")
     def tap(s):page.locator(s).first.tap()
     def verify_layout(width,height):

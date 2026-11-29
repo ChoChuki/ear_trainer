@@ -1,10 +1,13 @@
 """Serve a previous release then the current one on the same origin. Test real SW + IDB."""
+import re
 import functools, http.server, threading, sys, tempfile, zipfile, json, io
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 from PIL import Image
 ROOT=Path(__file__).resolve().parents[1]
+VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (ROOT/"app.js").read_text()).group(1)
 OLD=Path(sys.argv[1]).resolve()
+OLD_VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (OLD/"app.js").read_text()).group(1)
 current=[OLD]
 class Handler(http.server.SimpleHTTPRequestHandler):
     def __init__(self,*a,**kw): super().__init__(*a,directory=str(current[0]),**kw)
@@ -29,7 +32,7 @@ with tempfile.TemporaryDirectory() as td:
         context=browser.new_context(viewport={'width':390,'height':844},accept_downloads=True)
         page=context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
         page.goto(url,wait_until='domcontentloaded');page.wait_for_function('ready&&EarGallery.loaded',timeout=15000)
-        assert page.text_content('#appVersion')=='3.1.2'
+        assert page.text_content('#appVersion')==OLD_VERSION
         page.wait_for_function('!!navigator.serviceWorker.controller',timeout=15000)
         page.locator('#galleryManage summary').click();page.locator('#galleryFile').set_input_files(str(pack));page.wait_for_function('EarGallery.readState().then(s=>s.items.length===3)')
         page.evaluate('''async()=>{const s=await EarGallery.readState(),t=Date.now()+1000;await EarGallery.credit(t,t+480000)}''')
@@ -40,10 +43,10 @@ with tempfile.TemporaryDirectory() as td:
         page.evaluate('navigator.serviceWorker.getRegistration().then(r=>r.update())')
         page.wait_for_function('navigator.serviceWorker.getRegistration().then(r=>!!r.waiting)',timeout=15000)
         page.locator('#updateButton').wait_for(state='visible',timeout=10000)
-        page.locator('#updateButton').click();page.wait_for_function("document.getElementById('appVersion').textContent==='3.1.5'&&EarGallery.loaded",timeout=15000)
+        page.locator('#updateButton').click();page.wait_for_function(f"document.getElementById('appVersion').textContent==='{VERSION}'&&EarGallery.loaded",timeout=15000)
         after=page.evaluate('EarGallery.readState()');assert after['items']==before['items'] and after['bankMs']==before['bankMs'],(before,after)
-        assert any(k.endswith(':3.1.5') for k in page.evaluate('caches.keys()'));assert not any(k.endswith(':3.1.2') for k in page.evaluate('caches.keys()'))
-        print('PASS 3.1.2 -> 3.1.5 update via button, old cache removed, gallery data retained',flush=True)
+        assert any(k.endswith(':'+VERSION) for k in page.evaluate('caches.keys()'));assert not any(k.endswith(':'+OLD_VERSION) for k in page.evaluate('caches.keys()'))
+        print(f'PASS {OLD_VERSION} -> {VERSION} update via button, old cache removed, gallery data retained',flush=True)
         if page.locator('#galleryManage').get_attribute('open') is None: page.locator('#galleryManage summary').click()
         page.locator('#galleryCollection').click();page.locator('#galleryCollectionGrid button').first.click();page.locator('#galleryDetail').wait_for(state='visible')
         assert page.text_content('#galleryDeleteImage')=='Remove image'

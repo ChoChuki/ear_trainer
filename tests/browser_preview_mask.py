@@ -8,6 +8,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION=re.search(r'const APP_VERSION = "([0-9.]+)";', (ROOT/"app.js").read_text()).group(1)
 ENTRY = sys.argv[1] if len(sys.argv) > 1 else "index.html"
 INSTRUMENT = sys.argv[2] if len(sys.argv) > 2 else "violin"
 OTHER = "piano" if INSTRUMENT == "violin" else "violin"
@@ -52,7 +53,7 @@ with sync_playwright() as playwright:
     page=browser.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,service_workers='block')
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.set_content(document(INSTRUMENT),wait_until='domcontentloaded');page.wait_for_function('ready',timeout=20000)
-    assert page.text_content('#appVersion')=='3.1.4'
+    assert page.text_content('#appVersion')==VERSION
     page.evaluate("""()=>{window.queued=[];const q=queueInstrumentNote;queueInstrumentNote=(sound,midi,at,duration=PLAY_DURATION,volume=.75)=>{queued.push({sound,midi,at,duration});return q(sound,midi,at,duration,volume);};UnifiedModel.drawAP=()=>65;}""")
     page.locator('#learningNotes [data-pc="4"]').tap()
     for display in ['buttons','instrument']:

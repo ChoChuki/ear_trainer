@@ -57,8 +57,11 @@
     const save = () => {
         try {
             const disk=JSON.parse(localStorage.getItem(STORAGE)||'{}');
-            state.segments=mergeSegments([...(disk.segments||[]),...state.segments]);
-            const done=new Map(state.segments.map(row=>[row.id,row.end]));
+            const cutoff = Date.now() - 100*86400000;
+            const merged=mergeSegments([...(disk.segments||[]),...state.segments]);
+            const done=new Map(merged.map(row=>[row.id,row.end]));
+            // The initial gallery migration must see the available old history.
+            state.segments=root.EarGallery&&!root.EarGallery.loaded?merged:merged.filter(row=>row.end>=cutoff);
             state.pending=mergeSegments([...(disk.pending||[]),...state.pending]).filter(row=>!done.has(row.id)||done.get(row.id)<row.end);
             localStorage.setItem(STORAGE,JSON.stringify({...state,checkpoint:active ? {...active} : null}));
         } catch (_) {TrainingCore.storageError();}
@@ -223,9 +226,7 @@
         const i = state.segments.findIndex((s) => s.id === row.id);
         if (i < 0) state.segments.push({...row}); else state.segments[i].end = Math.max(state.segments[i].end,row.end);
         state.pending = state.pending.filter((s) => s.id !== row.id);
-        // Retain a bounded 90-day local history; remote is authoritative when enabled.
-        const cutoff = Date.now() - 100*86400000;
-        state.segments = state.segments.filter((s) => s.end >= cutoff);
+        // Retain a bounded 100-day uploaded history; remote is authoritative when enabled.
         save();
     }
     async function flush() {
@@ -247,15 +248,16 @@
         if (!state.endpoint || !keyPattern.test(state.key) || pollBusy) return;
         pollBusy = true;
         try {
-            const date = jstDate();
-            const response = await fetch(state.endpoint+'/v1/summary?date='+date,
-                {headers:{'X-Training-Key':state.key},cache:'no-store'});
+            const date = jstDate(), endpoint=state.endpoint, key=state.key;
+            const response = await fetch(endpoint+'/v1/summary?date='+date,
+                {headers:{'X-Training-Key':key},cache:'no-store'});
             if (!response.ok) throw new Error('not synced');
             const payload = await response.json();
+            if(endpoint!==state.endpoint||key!==state.key)return;
             state.remote = {date,ms:payload.today_ms || 0,
                 overdue_minutes:payload.historical_overdue_minutes || 0,history:payload.history || []};
             save();
-        } catch (_) {state.remote = null;}
+        } catch (_) { /* Keep the last successful same-day summary during a temporary failure. */ }
         finally {pollBusy=false; render();}
     }
     function setup() {
