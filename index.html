@@ -91,10 +91,21 @@
             <label class="option-row"><input type="checkbox" id="galleryEnabled" checked><span id="galleryEnabledLabel">Image rewards</span></label>
             <div class="gallery-actions"><button type="button" class="secondary" id="galleryImport" disabled>Import images (ZIP)</button><button type="button" class="secondary" id="galleryCollection" disabled>Collection</button><input id="galleryFile" type="file" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden></div>
             <p class="mini" id="galleryRule"></p><p class="mini" id="galleryNotice" role="status"></p>
-            <div id="galleryCollectionPanel" hidden><div id="galleryCollectionGrid" class="gallery-collection"></div><div class="gallery-pages"><button type="button" class="secondary" id="galleryPrev"></button><span id="galleryPage"></span><button type="button" class="secondary" id="galleryNext"></button></div></div>
+            <div id="galleryCollectionPanel" hidden>
+                <div class="gallery-toolbar">
+                    <div class="gallery-filters">
+                        <button type="button" class="secondary" id="galleryShowAll"></button>
+                        <button type="button" class="secondary" id="galleryShowFav"></button>
+                    </div>
+                    <button type="button" class="secondary" id="galleryClearWaiting"></button>
+                </div>
+                <p class="mini" id="galleryCollectionHint"></p>
+                <div id="galleryCollectionGrid" class="gallery-collection"></div>
+                <div class="gallery-pages"><button type="button" class="secondary" id="galleryPrev"></button><span id="galleryPage"></span><button type="button" class="secondary" id="galleryNext"></button></div>
+            </div>
             <button type="button" class="secondary" id="galleryBackup" disabled>Export gallery backup</button><p class="mini" id="galleryLocal"></p>
         </details>
-        <dialog id="galleryDetail"><img id="galleryDetailImage" alt=""><button type="button" class="secondary" id="galleryClose">Close</button></dialog>
+        <dialog id="galleryDetail"><img id="galleryDetailImage" alt=""><div class="gallery-detail-actions"><button type="button" class="secondary" id="galleryFavoriteToggle"></button><button type="button" class="secondary" id="galleryDeleteImage"></button></div><button type="button" class="secondary" id="galleryClose">Close</button></dialog>
         <div id="practicePanel">
             <section id="controls" class="controls unified-controls">
                 <button id="playButton" class="primary" disabled data-i="start"></button>
