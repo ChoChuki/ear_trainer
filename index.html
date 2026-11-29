@@ -42,6 +42,13 @@
             </div>
             <button id="updateButton" type="button" class="secondary update-button" hidden>Update to the new version</button>
             <button id="audioReload" type="button" class="secondary" hidden>Reload audio</button>
+            <div id="galleryStrip" class="gallery-strip">
+                <div id="galleryProgress" class="gallery-progress" hidden>
+                    <div class="gallery-thumb"><img id="galleryImage" alt="" draggable="false"><span id="galleryVeil"></span></div>
+                    <div class="gallery-progress-text"><strong id="galleryProgressTitle"></strong><span id="galleryProgressTime"></span><div class="gallery-track"><span id="galleryBar"></span></div></div>
+                </div>
+                <span id="todayTraining" class="today-training"></span>
+            </div>
             <p id="status" class="status" aria-live="polite"></p>
         </header>
 
@@ -79,6 +86,15 @@
             </div>
             <p id="configError" role="alert" hidden></p>
         </section>
+        <details id="galleryManage" class="settings-card gallery-manage">
+            <summary><span id="galleryTitle">Gallery</span> · <span id="galleryCounts"></span></summary>
+            <label class="option-row"><input type="checkbox" id="galleryEnabled" checked><span id="galleryEnabledLabel">Image rewards</span></label>
+            <div class="gallery-actions"><button type="button" class="secondary" id="galleryImport" disabled>Import images (ZIP)</button><button type="button" class="secondary" id="galleryCollection" disabled>Collection</button><input id="galleryFile" type="file" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden></div>
+            <p class="mini" id="galleryRule"></p><p class="mini" id="galleryNotice" role="status"></p>
+            <div id="galleryCollectionPanel" hidden><div id="galleryCollectionGrid" class="gallery-collection"></div><div class="gallery-pages"><button type="button" class="secondary" id="galleryPrev"></button><span id="galleryPage"></span><button type="button" class="secondary" id="galleryNext"></button></div></div>
+            <button type="button" class="secondary" id="galleryBackup" disabled>Export gallery backup</button><p class="mini" id="galleryLocal"></p>
+        </details>
+        <dialog id="galleryDetail"><img id="galleryDetailImage" alt=""><button type="button" class="secondary" id="galleryClose">Close</button></dialog>
         <div id="practicePanel">
             <section id="controls" class="controls unified-controls">
                 <button id="playButton" class="primary" disabled data-i="start"></button>
@@ -139,6 +155,8 @@
     <script src="./relative-course.js"></script>
     <script src="./unified-model.js"></script>
     <script src="./unified-copy.js"></script>
+    <script src="./vendor/jszip.min.js"></script>
+    <script src="./gallery.js"></script>
     <script src="./app.js"></script>
 </body>
 </html>

@@ -20,13 +20,13 @@ with sync_playwright() as p:
     page=browser.new_page(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,service_workers='block')
     errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
     page.set_content(html,wait_until='domcontentloaded');page.wait_for_function('ready',timeout=20000)
-    assert page.text_content('#appVersion')=='3.0.11'
+    assert page.text_content('#appVersion')=='3.1.0'
     page.evaluate("""()=>{UnifiedModel.drawAP=()=>65;UnifiedModel.drawRP=()=>({reference:60,target:67,size:7,direction:'higher'});cfg.known=[4,5];cfg.octaves=[4,5];cfg.mask=false;cfg.auto=false;cfg.apLimit=null;cfg.rpLimit=null;renderSettings();}""")
     def tap(s):page.locator(s).first.tap()
     def verify_layout(width,height):
         page.set_viewport_size({'width':width,'height':height})
         page.evaluate('window.scrollTo(0,0)');page.wait_for_timeout(100)
-        metrics=page.evaluate("""()=>{const r=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height,left:r.left,right:r.right};};return {viewport:innerHeight,controls:r('controls'),feedback:r('answerCard'),answers:r('answerArea'),board:r(session.display==='buttons'?'buttonBoard':'keyboardCard'),paddingTop:parseFloat(getComputedStyle(shell).paddingTop),paddingBottom:parseFloat(getComputedStyle(shell).paddingBottom),parent:document.getElementById('controls').parentElement.id,position:getComputedStyle(document.getElementById('controls')).position};}""")
+        metrics=page.evaluate("""()=>{const r=id=>{const e=document.getElementById(id),r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,height:r.height,left:r.left,right:r.right};};return {viewport:innerHeight,controls:r('controls'),feedback:r('answerCard'),answers:r('answerArea'),board:r(session.display==='buttons'?'buttonBoard':'keyboardCard'),paddingTop:parseFloat(getComputedStyle(shell).paddingTop)+r('galleryStrip').height+4,paddingBottom:parseFloat(getComputedStyle(shell).paddingBottom),parent:document.getElementById('controls').parentElement.id,position:getComputedStyle(document.getElementById('controls')).position};}""")
         c,f,a,b=[metrics[k] for k in ['controls','feedback','answers','board']]
         assert metrics['parent']=='practicePanel' and metrics['position']=='static',metrics
         assert -1<=f['top']-c['bottom']<=12 and -1<=a['top']-f['bottom']<=12,metrics

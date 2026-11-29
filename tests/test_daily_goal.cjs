@@ -26,7 +26,7 @@ function open(data, time, visible = true) {
     const ctx = vm.createContext({document:doc,Date:Clock,Intl,localStorage,
         crypto:{randomUUID:()=>time+'-'+(++serial),getRandomValues:x=>x.fill(1)},
         navigator:{vibrate(){vibrations++;}},TrainingCore:{storageError(){assert.fail('storage failed');}},
-        addEventListener:win.addEventListener.bind(win),setInterval:(fn,ms)=>{if(ms===3000)tick=fn;},
+        addEventListener:win.addEventListener.bind(win),setInterval:(fn,ms)=>{if(ms===1000)tick=fn;},
         setTimeout:(fn,ms)=>{alarm={fn,ms};return 1;},clearTimeout:()=>{alarm=null;}});
     ctx.window=ctx; vm.runInContext(code,ctx);
     return {clock:ctx.TrainingTracker, element, set:t=>{now=t;}, tick:()=>tick(), buzz:()=>vibrations, alarm:()=>alarm,
@@ -34,7 +34,7 @@ function open(data, time, visible = true) {
         hide:()=>{doc.hidden=true;doc.dispatchEvent(new Event('visibilitychange'));}};
 }
 function train(app, from, duration) {
-    for(let offset=0;offset<duration;offset+=47000){
+    for(let offset=0;offset<duration;offset+=10000){
         app.set(from+offset);app.clock.activity('ap-answer');app.tick();
     }
     app.set(from+duration);app.tick();
@@ -76,8 +76,13 @@ assert.equal(background.clock.summary().ms,goal);assert(background.element('dail
 background.show();assert(!background.element('dailyGoalNotice').hidden);
 assert.equal(open(shared,start).buzz(),0,'another tab or instrument does not announce again');
 const midnight = open(new Map(),tomorrow-30000);
-midnight.clock.activity('question');midnight.set(tomorrow+30000);midnight.tick();
+midnight.clock.activity('question');midnight.set(tomorrow-20000);midnight.clock.activity('question');
+midnight.set(tomorrow-10000);midnight.clock.activity('question');
+midnight.set(tomorrow);midnight.clock.activity('question');
+midnight.set(tomorrow+10000);midnight.clock.activity('question');
+midnight.set(tomorrow+20000);midnight.clock.activity('question');
+midnight.set(tomorrow+30000);midnight.tick();
 assert.equal(midnight.clock.summary().ms,30000,'split a session at Tokyo midnight');
 midnight.set(tomorrow+7200000);midnight.tick();
-assert.equal(midnight.clock.summary().ms,45000,'stop counting a foreground page after its inactivity timeout');
+assert.equal(midnight.clock.summary().ms,35000,'stop counting a foreground page after its inactivity timeout');
 console.log('PASS daily goal at exactly 60:00, multiple sessions, notice during practice, dismissal, tab/reload, overlapping time, idle/background and Tokyo midnight');

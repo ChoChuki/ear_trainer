@@ -1,0 +1,12 @@
+{
+  "format": "ear-trainer-gallery-feed",
+  "version": 1,
+  "packs": [
+    {
+      "id": "pack-428132fb68f45842",
+      "file": "pack_001.zip",
+      "bytes": 9563652,
+      "sha256": "44c0f22cc49d67e4cd6fb69889bd7beb7467bc566208611742661f8cbffac504"
+    }
+  ]
+}

@@ -6,7 +6,7 @@
 (function (root) {
     "use strict";
     const START_DATE = '2026-10-29', EXEMPT = '2026-10-30';
-    const GOAL = 3600000, IDLE = 75000, SEGMENT_MAX = 60000;
+    const GOAL = 3600000, IDLE = 15000, SEGMENT_MAX = 60000;
     const STORAGE = 'musik-training-tracker-v1';
     const GOAL_DAY_KEY = 'musik-training-60-minute-reminder-day';
     const fmt = new Intl.DateTimeFormat('en-CA', {timeZone:'Asia/Tokyo', year:'numeric', month:'2-digit', day:'2-digit'});
@@ -84,13 +84,15 @@
     function todayMs(rows, date = jstDate()) {return unionMs(rows,...bounds(date));}
     function advanceActive(now) {
         if (!active) return;
-        const end = Math.max(active.end,Math.min(now,lastAction + IDLE));
+        const before = active.end;
+        const end = Math.max(before,Math.min(now,lastAction + IDLE));
         while (end - active.start >= SEGMENT_MAX) {
             const boundary = active.start + SEGMENT_MAX;
             state.pending.push({...active,end:boundary});
             active = {id:id(),start:boundary,end:boundary};
         }
         active.end = end;
+        if (end > before) root.EarGallery?.credit(before,end);
     }
     function endActive(now = Date.now()) {
         if (!active) return;
@@ -159,6 +161,11 @@
         if (active && !document.hidden && s.ms < GOAL && remaining > 0 && remaining <= 3000)
             goalTimer = setTimeout(tick,remaining);
         updateGoalNotice(s);
+        const sec=Math.floor(s.ms/1000), hours=Math.floor(sec/3600), mins=Math.floor(sec/60)%60;
+        const elapsed=(hours?String(hours)+':':'')+String(mins).padStart(2,'0')+':'+String(sec%60).padStart(2,'0');
+        const today=document.getElementById('todayTraining');
+        const names={en:'Today','zh-TW':'今日',ja:'今日',de:'Heute',it:'Oggi',el:'Σήμερα'};
+        if(today)today.textContent=`${names[language]||names.en} ${elapsed}`;
         const minutes = (Math.floor(s.ms/6000)/10).toFixed(1);
         const pct = Math.min(100,Math.floor(100*s.ms/GOAL));
         const text = document.getElementById('trackerStatus');
@@ -264,7 +271,7 @@
         root.addEventListener('blur',pause);
         root.addEventListener('focus',render);
         root.addEventListener('pagehide',pause);
-        setInterval(tick, 3000);
+        setInterval(tick, 1000);
         setInterval(()=>{flush();poll();},15000);
         flush();poll();
     }
